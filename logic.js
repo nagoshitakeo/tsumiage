@@ -9,7 +9,12 @@ export const diffDays = (a, b) => Math.round((parseDay(b) - parseDay(a)) / 86400
 export const todayStr = () => fmtDay(new Date());
 export const WD = ['日', '月', '火', '水', '木', '金', '土'];
 export const dayLabel = s => { const d = parseDay(s); return `${d.getMonth() + 1}/${d.getDate()}(${WD[d.getDay()]})`; };
-export const shortDay = s => { const d = parseDay(s); return `${d.getMonth() + 1}/${d.getDate()}`; };
+// 今年なら「5/20」、ほかの年なら「2029/5/20」（予測日や期限が来年以降でも取り違えないように）
+export const shortDay = s => {
+  const d = parseDay(s);
+  const md = `${d.getMonth() + 1}/${d.getDate()}`;
+  return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()}/${md}`;
+};
 // 週は月曜はじまり
 export const weekStartOf = day => addDays(day, -((parseDay(day).getDay() + 6) % 7));
 export const monthStartOf = day => day.slice(0, 8) + '01';
