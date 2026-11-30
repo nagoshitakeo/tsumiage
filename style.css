@@ -100,6 +100,7 @@ input[type=color] { padding: 2px; width: 36px; height: 34px; flex: none; }
 .demo-note { background: var(--surface); color: var(--muted); font-size: 12px; padding: 4px 16px; }
 #view { flex: 1; overflow: auto; overscroll-behavior: contain; }
 .page { max-width: 1080px; margin: 0 auto; padding: 16px 16px 40px; display: grid; gap: 20px; }
+.page > * { min-width: 0; } /* 狭い画面で中身の幅に引っぱられてはみ出さない */
 .bottom { display: none; }
 
 @media (max-width: 700px) {
@@ -252,6 +253,14 @@ details.closed-goals .goal-tree { margin-top: 8px; }
 .badges { display: flex; flex-wrap: wrap; gap: 6px; }
 .badge-chip { display: inline-flex; gap: 4px; align-items: center; padding: 4px 10px; border-radius: 999px; background: color-mix(in srgb, var(--c, var(--accent)) 14%, var(--bg)); border: 1px solid color-mix(in srgb, var(--c, var(--accent)) 40%, var(--line-strong)); font-size: 12px; }
 .badge-chip small { color: var(--muted); }
+.badge-catalog { display: grid; gap: 14px; }
+.badge-group { display: grid; gap: 6px; }
+.badge-group-h { display: flex; gap: 8px; align-items: baseline; font-size: 13px; font-weight: 600; }
+.badge-catalog .badge-chip { display: inline-grid; justify-items: center; gap: 0; min-width: 76px; padding: 6px 10px; border-radius: 10px; }
+.badge-catalog .badge-chip b { font-size: 13px; }
+.badge-catalog .badge-chip .pbar { width: 100%; height: 4px; margin-top: 4px; }
+.badge-chip.locked { background: var(--surface); border-color: var(--line-strong); border-style: dashed; opacity: .7; }
+.badge-chip.locked b { color: var(--muted); }
 
 .records { display: grid; gap: 8px; }
 .rec {

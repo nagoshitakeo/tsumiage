@@ -203,6 +203,39 @@ export function hobbyBadges(recs, habitGoals, today) {
   return out.sort((a, b) => a.day.localeCompare(b.day));
 }
 
+// バッジの一覧（取ったものも、まだのものも）。種類ごとに全段階を並べる
+// 各段階：{ label, day（取った日。まだなら null）, rest（まだなら「あと◯」）, ratio（次の1つだけ進み具合 0〜1） }
+export function badgeCatalog(recs, habitGoals, today) {
+  const got = new Map(hobbyBadges(recs, habitGoals, today).map(b => [b.key, b.day]));
+  const minutes = recs.reduce((s, r) => s + (r.minutes || 0), 0);
+  const days = new Set(recs.map(r => r.day)).size;
+  const group = (title, icon, steps) => {
+    let nextMarked = false;
+    return {
+      title, icon,
+      items: steps.map(s => {
+        const day = got.get(s.key) ?? null;
+        const item = { label: s.label, day, rest: day ? null : s.rest };
+        if (!day && !nextMarked) { item.ratio = s.ratio; nextMarked = true; }
+        return item;
+      }),
+    };
+  };
+  const groups = [
+    group('累計時間', '⏱', HOUR_BADGES.map(n => ({ key: `h${n}`, label: `${n}時間`, rest: `あと${fmtMinutes(n * 60 - minutes)}`, ratio: minutes / (n * 60) }))),
+    group('記録した日数', '📅', DAY_BADGES.map(n => ({ key: `d${n}`, label: `${n}日`, rest: `あと${n - days}日`, ratio: days / n }))),
+  ];
+  for (const g of habitGoals) {
+    const s = habitStats(g, recs, today);
+    const unit = g.period === 'week' ? '週' : '日';
+    groups.push(group(`連続（${g.title}）`, '🔥', STREAK_BADGES.map(n => ({
+      key: `s${g.id}-${n}`, label: `${n}${unit}`,
+      rest: `いま${s.streak}${unit}・あと${n - s.streak}${unit}`, ratio: s.streak / n,
+    }))));
+  }
+  return groups;
+}
+
 // 次に届きそうなバッジ（あとどれだけか）
 export function nextBadge(recs) {
   const minutes = recs.reduce((s, r) => s + (r.minutes || 0), 0);

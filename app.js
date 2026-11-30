@@ -3,7 +3,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import {
   addDays, diffDays, todayStr, dayLabel, shortDay, weekStartOf, monthStartOf, monthEndOf, parseDay, fmtDay,
   fmtMinutes, fmtNum, MOODS, moodEmoji, GOAL_KINDS, habitStats, goalProgress, reachStats, isReached, isBetter,
-  hobbyBadges, nextBadge, summarize, activityByDay, insights, fmtRate,
+  hobbyBadges, nextBadge, badgeCatalog, summarize, activityByDay, insights, fmtRate,
 } from './logic.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -366,12 +366,17 @@ function renderHobby(id) {
       h('div', { class: 'goal-tree' }, closed.map(g => goalCard(g, recs, today, hb, false)))) : null));
 
   // バッジ
-  const badges = hobbyBadges(recs, habitGoalsOf(id), today);
-  const nb = nextBadge(recs);
+  // 取ったものは色付きで日付、まだのものは薄く「あと◯」。種類ごとの次の1つには進捗バー
+  const catalog = badgeCatalog(recs, habitGoalsOf(id), today);
+  const all = catalog.flatMap(c => c.items);
   page.append(h('section', null,
-    h('div', { class: 'section-h' }, h('h2', null, 'バッジ'), nb ? h('span', { class: 'hint' }, `次：${nb.label}（${nb.rest}）`) : null),
-    badges.length ? h('div', { class: 'badges' }, [...badges].reverse().map(b => h('span', { class: 'badge-chip' }, b.icon, b.label, h('small', null, shortDay(b.day)))))
-      : h('p', { class: 'hint' }, '記録を続けるとバッジが増えていきます')));
+    h('div', { class: 'section-h' }, h('h2', null, 'バッジ'), h('span', { class: 'hint' }, `${all.filter(b => b.day).length}/${all.length} 獲得`)),
+    h('div', { class: 'card badge-catalog' }, catalog.map(c => h('div', { class: 'badge-group' },
+      h('div', { class: 'badge-group-h' }, `${c.icon} ${c.title}`, h('span', { class: 'hint' }, `${c.items.filter(b => b.day).length}/${c.items.length}`)),
+      h('div', { class: 'badges' }, c.items.map(b => h('span', { class: `badge-chip${b.day ? '' : ' locked'}`, title: b.day ? `${dayLabel(b.day)} に獲得` : b.rest },
+        h('b', null, b.label),
+        h('small', null, b.day ? shortDay(b.day) : b.rest),
+        b.ratio != null ? pbar(Math.min(1, b.ratio), hb.color) : null))))))));
 
   // 記録
   const sorted = [...recs].sort((a, b) => b.day.localeCompare(a.day) || (b.created_at || '').localeCompare(a.created_at || ''));
