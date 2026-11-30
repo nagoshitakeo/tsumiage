@@ -343,6 +343,7 @@ export function summarize(hobbies, records, events, from, to) {
       done: evs.filter(e => e.kind === 'goal_done'),
       bests: evs.filter(e => e.kind === 'best'),
       notes: recs.filter(r => r.note),
+      items: itemTotals(recs),
     };
   });
   const all = records.filter(r => inRange(r.day));
@@ -355,12 +356,47 @@ export function summarize(hobbies, records, events, from, to) {
   };
 }
 
+// ---------- 内訳（プッシュアップ30回 など） ----------
+// 過去の記録の内訳から、名前の候補を作る（よく使う順、同じ回数なら最近の順）。単位は最後に使ったもの
+export function itemNames(recs) {
+  const m = new Map();
+  for (const r of [...recs].sort((a, b) => a.day.localeCompare(b.day))) {
+    for (const it of r.items || []) {
+      if (!it.name) continue;
+      const e = m.get(it.name) || { name: it.name, unit: '', goal_id: null, count: 0, last: '' };
+      e.count++;
+      e.last = r.day;
+      if (it.unit) e.unit = it.unit;
+      e.goal_id = it.goal_id || null; // 前回どの目標の内訳にしたか
+      m.set(it.name, e);
+    }
+  }
+  return [...m.values()].sort((a, b) => b.count - a.count || b.last.localeCompare(a.last));
+}
+
+// 内訳の合計（名前と単位ごと）
+export function itemTotals(recs) {
+  const m = new Map();
+  for (const r of recs) {
+    for (const it of r.items || []) {
+      if (!it.name) continue;
+      const k = `${it.name}|${it.unit || ''}`;
+      const e = m.get(k) || { name: it.name, unit: it.unit || '', value: 0, days: new Set() };
+      e.value += Number(it.value) || 0;
+      e.days.add(r.day);
+      m.set(k, e);
+    }
+  }
+  return [...m.values()].sort((a, b) => b.days.size - a.days.size);
+}
+
 // ---------- カレンダーの濃さ ----------
 // その趣味で「どれだけやったか」を表す量の種類。時間と、量を足していく目標の単位ごと（同じ単位は1つにまとめる）
 // 測定値（到達）や「今の合計を入れる」積み上げは、その日の頑張りの量ではないので入れない
+// 内訳（プッシュアップ30回など）も単位ごとに入れる。内訳の単位が目標と同じなら同じ種類にまとめる
 export function heatMetrics(goals, recs) {
   const metrics = [];
-  if (recs.some(r => r.minutes > 0)) metrics.push({ key: 'min', label: '時間', goalIds: null });
+  if (recs.some(r => r.minutes > 0)) metrics.push({ key: 'min', label: '時間', goalIds: null, unit: null });
   const byUnit = new Map();
   for (const g of goals) {
     const adds = (g.kind === 'total' && g.input_mode !== 'total' && !g._sumFrom) || (g.kind === 'habit' && g.metric === 'amount');
@@ -369,10 +405,24 @@ export function heatMetrics(goals, recs) {
     if (!byUnit.has(unit)) byUnit.set(unit, []);
     byUnit.get(unit).push(g.id);
   }
+  // 目標の内訳にした行は目標の量に含まれているので、ここでは目標なし（履歴）の行だけを見る
+  for (const r of recs) for (const it of r.items || []) if (it.name && !it.goal_id && !byUnit.has(it.unit || it.name)) byUnit.set(it.unit || it.name, []);
   for (const [unit, goalIds] of byUnit) {
-    if (recs.some(r => goalIds.some(id => Number(r.amounts?.[id]) > 0))) metrics.push({ key: `u:${unit}`, label: unit, goalIds });
+    const m = { key: `u:${unit}`, label: unit, goalIds, unit };
+    if (recs.some(r => metricValue(m, [r]) > 0)) metrics.push(m);
   }
   return metrics;
+}
+
+// ある日（その日の記録 rs）の、その種類の量
+// 目標の量は目標ごとに合計して大きいほう（毎日の歩数と毎週の歩数の二重計上を防ぐ）。
+// 内訳は「目標なし（履歴）」の行だけを同じ単位で足す（目標の内訳にした行は目標の量にもう入っている）
+export function metricValue(m, rs) {
+  if (!m.goalIds) return rs.reduce((s, r) => s + (r.minutes || 0), 0);
+  const goalPart = Math.max(0, ...m.goalIds.map(id => rs.reduce((s, r) => s + (Number(r.amounts?.[id]) || 0), 0)));
+  const itemPart = rs.reduce((s, r) => s + (r.items || [])
+    .filter(it => !it.goal_id && (it.unit || it.name) === m.unit).reduce((t, it) => t + (Number(it.value) || 0), 0), 0);
+  return goalPart + itemPart;
 }
 
 // 日ごとの濃さ（0〜4）。basis: 'auto'（全部の平均）／'minutes'（時間の固定の区切り）／'u:単位'（その量だけ）
@@ -385,17 +435,12 @@ export function heatLevels(goals, recs, basis = 'auto') {
   }
   let metrics = heatMetrics(goals, recs);
   if (basis !== 'auto') metrics = metrics.filter(m => m.key === basis);
-  // 種類ごとの日ごとの量。同じ日の記録は合計し、同じ単位の目標が複数あれば（毎日の歩数と毎週の歩数など）大きいほうを採る
+  // 種類ごとの日ごとの量
+  const recsByDay = new Map();
+  for (const r of recs) { if (!recsByDay.has(r.day)) recsByDay.set(r.day, []); recsByDay.get(r.day).push(r); }
   const daily = metrics.map(m => {
-    const sums = new Map(); // `${day}|${目標ID}` → その日の合計
-    for (const r of recs) {
-      for (const id of m.goalIds || ['min']) {
-        const v = id === 'min' ? r.minutes || 0 : Number(r.amounts?.[id]) || 0;
-        if (v) sums.set(`${r.day}|${id}`, (sums.get(`${r.day}|${id}`) || 0) + v);
-      }
-    }
     const byDay = new Map();
-    for (const [k, v] of sums) { const day = k.split('|')[0]; byDay.set(day, Math.max(byDay.get(day) || 0, v)); }
+    for (const [day, rs] of recsByDay) { const v = metricValue(m, rs); if (v) byDay.set(day, v); }
     return byDay;
   });
   // 種類ごとの「ふだんの量」＝記録した日の量の上位25%の境目

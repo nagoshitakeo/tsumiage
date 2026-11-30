@@ -71,7 +71,7 @@ export async function buildSeed(today) {
   const event = (h, g, kind, title, day, detail = null, reason = null) =>
     events.push({ id: id('e'), hobby_id: h.id, goal_id: g?.id ?? null, kind, title, detail, reason, day, created_at: at(day, 22) });
   const record = (h, day, r) => {
-    const row = { id: id('r'), hobby_id: h.id, day, minutes: null, amounts: {}, mood: null, note: null, photo: null, created_at: at(day), ...r };
+    const row = { id: id('r'), hobby_id: h.id, day, minutes: null, amounts: {}, items: [], mood: null, note: null, photo: null, created_at: at(day), ...r };
     records.push(row);
     return row;
   };
@@ -101,8 +101,11 @@ export async function buildSeed(today) {
         note = pickOne(['ベンチ記録更新！フォーム意識したら上がった', '自己ベスト。補助なしで挙がった']);
       }
     }
+    const kinItems = [{ name: 'プッシュアップ', value: amounts[pushup.id], unit: '回', goal_id: pushup.id }];
+    if (rand() < 0.6) kinItems.push({ name: 'スクワット', value: pickOne([20, 30, 40]), unit: '回' });
+    if (rand() < 0.3) kinItems.push({ name: 'プランク', value: pickOne([60, 90, 120]), unit: '秒' });
     record(kin, day, {
-      minutes: pickOne([30, 30, 35, 40, 45, 25, 60]), amounts, mood: mood(0.7),
+      minutes: pickOne([30, 30, 35, 40, 45, 25, 60]), amounts, items: kinItems, mood: mood(0.7),
       note: note ?? (rand() < 0.15 ? pickOne(['肩が重い。軽めにした', '朝トレ気持ちいい', '仕事の後でしんどかったけどやった', '脚の日。階段がきつい', 'ジムが混んでた']) : null),
     });
   }
@@ -197,8 +200,10 @@ export async function buildSeed(today) {
     const amounts = {};
     if (i % 6 === 0) amounts[units.id] = 1;
     if (i === 95) amounts[past.id] = 1;
+    const licItems = [{ name: pickOne(['テキスト読み', 'ネットワーク', 'データベース', 'セキュリティ']), value: pickOne([30, 45, 60]), unit: '分' }];
+    if (rand() < 0.6) licItems.push({ name: '一問一答', value: pickOne([30, 50, 80]), unit: '問' });
     record(lic, day, {
-      minutes: pickOne([45, 60, 90, 60, 30]), amounts, mood: mood(0.45),
+      minutes: pickOne([45, 60, 90, 60, 30]), amounts, items: licItems, mood: mood(0.45),
       note: i === 95 ? '初めての過去問。午前58点、ギリギリ…' : rand() < 0.15 ? pickOne(['ネットワークの単元が苦手', 'DBはわりと分かる', '集中できず30分で終了']) : null,
     });
   }

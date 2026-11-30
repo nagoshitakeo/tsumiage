@@ -3,7 +3,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import {
   addDays, diffDays, todayStr, dayLabel, shortDay, weekStartOf, monthStartOf, monthEndOf, parseDay, fmtDay,
   fmtMinutes, fmtNum, MOODS, moodEmoji, GOAL_KINDS, habitStats, goalProgress, reachStats, isReached, isBetter,
-  hobbyBadges, nextBadge, badgeCatalog, summarize, insights, fmtRate, linkSumGoals, heatLevels, heatMetrics,
+  hobbyBadges, nextBadge, badgeCatalog, summarize, insights, fmtRate, linkSumGoals, heatLevels, heatMetrics, metricValue, itemNames,
 } from './logic.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -126,6 +126,7 @@ function render(toTop = false) {
     : renderHome();
   view.replaceChildren(page);
   view.scrollTop = toTop ? 0 : scroll;
+  $$('.heat-scroll', view).forEach(s => { s.scrollLeft = s.scrollWidth; }); // 最近の週が見えるように右端から
   hydratePhotos(view);
 }
 
@@ -200,9 +201,7 @@ function heatmap(hb, recs, weeks, { small = false, months = false } = {}) {
     const rs = recs.filter(r => r.day === day);
     if (!rs.length) return `${dayLabel(day)} -`;
     const parts = metrics.map(m => {
-      const v = m.goalIds
-        ? Math.max(0, ...m.goalIds.map(id => rs.reduce((s, r) => s + (Number(r.amounts?.[id]) || 0), 0)))
-        : rs.reduce((s, r) => s + (r.minutes || 0), 0);
+      const v = metricValue(m, rs);
       return v ? (m.goalIds ? `${fmtNum(v)}${m.label}` : fmtMinutes(v)) : null;
     }).filter(Boolean);
     return `${dayLabel(day)} ${parts.join('・') || `${rs.length}件`}`;
@@ -237,7 +236,10 @@ function heatmap(hb, recs, weeks, { small = false, months = false } = {}) {
     opts.map(([v, l]) => h('option', { value: v, selected: v === basis }, l)));
   const legend = h('div', { class: 'heat-legend' }, '少', [0, 1, 2, 3, 4].map(l => h('i', { style: `background:${l ? `color-mix(in srgb, ${color} ${[0, 30, 55, 80, 100][l]}%, var(--heat0))` : 'var(--heat0)'}` })), '多',
     h('span', { class: 'spacer' }), h('label', { class: 'hint' }, '濃さの基準 ', select));
-  return h('div', { class: 'heat-wrap' }, h('div', { class: 'heat-months', style: `--cell:${small ? 9 : 11}px` }, monthLabels), grid, legend);
+  // 月の見出しとマスは同じ枠で一緒に横スクロール（狭い画面ではみ出さない）
+  return h('div', { class: 'heat-wrap' },
+    h('div', { class: 'heat-scroll' }, h('div', { class: 'heat-months', style: `--cell:${small ? 9 : 11}px` }, monthLabels), grid),
+    legend);
 }
 
 async function saveHeatBasis(hb, basis) {
@@ -475,9 +477,15 @@ function recordItem(r, hb) {
     h('div', { class: 'h' }, h('b', null, dayLabel(r.day)), r.minutes ? h('span', null, fmtMinutes(r.minutes)) : null, r.mood ? h('span', null, moodEmoji(r.mood)) : null,
       state.route.name !== 'hobby' ? h('span', { class: 'hint' }, `${hb.icon} ${hb.name}`) : null),
     amts.some(Boolean) ? h('div', { class: 'amts' }, amts) : null,
+    r.items?.length ? h('div', { class: 'items', style: `--c:${hb.color}` }, r.items.map(it => {
+      const g = it.goal_id && state.goals.find(x => x.id === it.goal_id);
+      return h('span', { class: 'pill', title: g ? `「${g.title}」の内訳` : '目標なし（履歴）' }, itemText(it), g ? h('small', { class: 'hint' }, ` → ${g.title}`) : null);
+    })) : null,
     r.note ? h('div', { class: 'note' }, r.note) : null,
     r.photo ? photoImg(r, hb) : null);
 }
+
+const itemText = it => `${it.name}${it.value != null && it.value !== '' ? ` ${fmtNum(Number(it.value))}${it.unit || ''}` : ''}`;
 
 function photoImg(r, hb) {
   return h('img', { class: 'thumb', 'data-photo': r.photo, alt: '', loading: 'lazy',
@@ -623,6 +631,8 @@ function renderSummary() {
       r.moods.some(Boolean) ? h('div', { class: 'mood-dist' }, '気分', MOODS.map(([v, e]) => r.moods[5 - v] ? h('span', null, `${e}×${r.moods[5 - v]}`) : null)) : null,
       r.done.length ? h('div', null, r.done.map(e => h('div', null, `🎉 ${shortDay(e.day)} ${e.title}`))) : null,
       r.bests.length ? h('div', null, r.bests.map(e => h('div', null, `🏅 ${shortDay(e.day)} ${e.title}`))) : null,
+      r.items.length ? h('div', { class: 'items', style: `--c:${r.hobby.color}` }, h('span', { class: 'hint' }, '内訳'),
+        r.items.map(it => h('span', { class: 'pill', title: `${it.days.size}日` }, `${it.name} ${it.value ? fmtNum(it.value) + it.unit : `${it.days.size}日`}`))) : null,
       r.notes.length ? h('div', { class: 'sum-notes' }, r.notes.slice(-5).reverse().map(x => h('div', null, `${shortDay(x.day)} ${moodEmoji(x.mood)} ${x.note}`))) : null,
       photos.length ? h('div', { class: 'photo-strip' }, photos.map(x => photoImg(x, r.hobby))) : null));
   }
@@ -707,6 +717,9 @@ function openRecord({ record = null, hobby_id = null } = {}) {
   renderRecordHobbies();
   $('#record-goals').replaceChildren(); // 前回開いたときの入力を持ち越さない
   renderRecordGoals();
+  $('#record-items').replaceChildren();
+  for (const it of record?.items || []) addItemRow(it);
+  renderItemSuggestions();
   showPhotoPreview();
   openDialog(recordDlg);
 }
@@ -715,9 +728,99 @@ function renderRecordHobbies() {
   const list = state.hobbies.filter(x => !x.archived || x.id === rec.hobbyId);
   $('#record-hobbies').replaceChildren(...list.map(hb => h('button', {
     type: 'button', class: hb.id === rec.hobbyId ? 'on' : null, style: `--c:${hb.color}`,
-    onclick: () => { rec.hobbyId = hb.id; renderRecordHobbies(); renderRecordGoals(); },
+    onclick: () => {
+      rec.hobbyId = hb.id;
+      renderRecordHobbies();
+      renderRecordGoals();
+      renderItemSuggestions();
+      $$('.item-row').forEach(row => fillItemGoalSelect($('.i-goal', row)));
+      syncGoalInputs();
+    },
   }, `${hb.icon} ${hb.name}`)));
 }
+
+// ---------- 内訳（名前・数値・単位・どの目標の内訳か） ----------
+// 名前の候補は、その趣味の過去の記録から（よく使う順）。候補の名前を入れると前回の単位と目標が入る
+const knownItems = () => itemNames(recsOf(rec.hobbyId));
+// 内訳にできる目標：量を足していくもの（積み上げの「足す」、量で数える習慣）。期間で数える小目標は大目標の側で
+const linkableGoals = () => goalsOf(rec.hobbyId).filter(g => g.status === 'active' && !g._sumFrom
+  && ((g.kind === 'total' && g.input_mode !== 'total') || (g.kind === 'habit' && g.metric === 'amount')));
+
+function fillItemGoalSelect(sel, goalId = sel.value) {
+  const goals = linkableGoals();
+  sel.replaceChildren(h('option', { value: '' }, '履歴'), ...goals.map(g => h('option', { value: g.id }, g.title)));
+  sel.value = goals.some(g => g.id === goalId) ? goalId : '';
+  sel.hidden = !goals.length;
+}
+
+function addItemRow({ name = '', value = '', unit = '', goal_id = null } = {}, focus = null) {
+  const nameIn = h('input', { type: 'text', class: 'i-name', list: 'item-names', maxlength: 30, placeholder: '名前（例：プッシュアップ）', value: name, autocomplete: 'off' });
+  const valueIn = h('input', { type: 'number', class: 'i-value', step: 'any', inputmode: 'decimal', placeholder: '数値', value: value ?? '' });
+  const unitIn = h('input', { type: 'text', class: 'i-unit', maxlength: 10, placeholder: '単位', value: unit || '', autocomplete: 'off' });
+  const goalSel = h('select', { class: 'i-goal', title: 'どの目標の内訳か' });
+  fillItemGoalSelect(goalSel, goal_id);
+  // 単位を自分で直していなければ、名前に合わせて自動で入れ替える
+  unitIn.dataset.auto = unit ? '' : '1';
+  unitIn.addEventListener('input', () => { unitIn.dataset.auto = ''; });
+  nameIn.addEventListener('input', () => {
+    const k = knownItems().find(x => x.name === nameIn.value.trim());
+    if (!k) return;
+    if (unitIn.dataset.auto || !unitIn.value) { unitIn.value = k.unit; unitIn.dataset.auto = '1'; }
+    fillItemGoalSelect(goalSel, k.goal_id); // 前回と同じ目標の内訳に
+    syncGoalInputs();
+  });
+  valueIn.addEventListener('input', syncGoalInputs);
+  goalSel.addEventListener('change', syncGoalInputs);
+  const row = h('div', { class: 'item-row' }, nameIn, valueIn, unitIn, goalSel,
+    h('button', { type: 'button', class: 'x', title: 'この行を消す', onclick: () => { row.remove(); syncGoalInputs(); } }, '×'));
+  $('#record-items').append(row);
+  syncGoalInputs();
+  if (focus === 'name') nameIn.focus();
+  if (focus === 'value') valueIn.focus();
+  return row;
+}
+
+// 内訳がひもづいている目標は、その合計を自動で入れて手入力できないようにする（同じ量の二度入力を防ぐ）
+function syncGoalInputs() {
+  const sums = new Map();
+  for (const row of $$('.item-row', recordForm)) {
+    const gid = $('.i-goal', row).value;
+    if (!gid || !$('.i-name', row).value.trim()) continue;
+    sums.set(gid, (sums.get(gid) || 0) + (Number($('.i-value', row).value) || 0));
+  }
+  for (const input of $$('[data-goal]', recordForm)) {
+    const hint = input.closest('.rg').querySelector('.auto-hint');
+    if (sums.has(input.dataset.goal)) {
+      input.value = sums.get(input.dataset.goal) || '';
+      input.readOnly = true;
+      input.classList.add('auto');
+      if (hint) hint.hidden = false;
+    } else if (input.classList.contains('auto')) {
+      input.value = '';
+      input.readOnly = false;
+      input.classList.remove('auto');
+      if (hint) hint.hidden = true;
+    }
+  }
+}
+
+function renderItemSuggestions() {
+  const known = knownItems();
+  $('#item-names').replaceChildren(...known.map(k => h('option', { value: k.name }, k.unit)));
+  $('#item-quick').replaceChildren(...known.slice(0, 8).map(k => h('button', {
+    type: 'button', class: 'small', title: `前回の単位：${k.unit || 'なし'}`,
+    onclick: () => addItemRow({ name: k.name, unit: k.unit, goal_id: k.goal_id }, hasMouse ? 'value' : null),
+  }, `${k.name}${k.unit ? `（${k.unit}）` : ''}`)));
+}
+
+$('#item-add').addEventListener('click', () => addItemRow({}, hasMouse ? 'name' : null));
+
+const collectItems = () => $$('.item-row', recordForm).map(row => ({
+  name: $('.i-name', row).value.trim(),
+  value: $('.i-value', row).value === '' ? null : Number($('.i-value', row).value),
+  unit: $('.i-unit', row).value.trim() || null,
+  goal_id: $('.i-goal', row).value || null,
+})).filter(it => it.name);
 
 // その趣味の積み上げ・到達・量で数える習慣の目標ごとに、量や測定値の入力欄を出す
 const takesAmount = g => g.kind === 'total' || g.kind === 'reach' || (g.kind === 'habit' && g.metric === 'amount');
@@ -748,8 +851,10 @@ function renderRecordGoals() {
     return h('div', { class: 'rg' },
       h('span', { class: 't' }, `${GOAL_KINDS[g.kind].icon} ${g.title}`),
       h('span', { class: 'in' }, h('input', { type: 'number', step: 'any', inputmode: 'decimal', class: 'num', 'data-goal': g.id, value: amounts[g.id] ?? '' }), g.unit || ''),
-      h('span', { class: 'hint' }, hint));
+      h('span', { class: 'hint' }, hint),
+      h('span', { class: 'hint auto-hint', hidden: true }, '↑ 下の内訳の合計を自動で入れています'));
   }));
+  syncGoalInputs();
 }
 
 function showPhotoPreview() {
@@ -761,7 +866,7 @@ function showPhotoPreview() {
   else if (rec.photoPath) { img.removeAttribute('src'); img.dataset.photo = rec.photoPath; hydratePhotos(img.parentNode); }
 }
 
-recordForm.day.addEventListener('change', () => renderRecordGoals());
+recordForm.day.addEventListener('change', () => renderRecordGoals()); // 描き直したあと内訳の合計も入れ直す（renderRecordGoals の中で）
 
 $('#photo-input').addEventListener('change', async ev => {
   const file = ev.target.files[0];
@@ -793,13 +898,16 @@ recordForm.addEventListener('submit', async ev => {
   const amounts = {};
   for (const i of $$('[data-goal]', recordForm)) if (i.value !== '') amounts[i.dataset.goal] = Number(i.value);
   const minutes = recordForm.minutes.value === '' ? null : Math.round(Number(recordForm.minutes.value));
+  const items = collectItems();
   const row = {
     id: rec.record?.id, hobby_id: rec.hobbyId, day: recordForm.day.value, minutes, amounts,
     mood: rec.getMood(), note: recordForm.note.value.trim() || null, photo: rec.photoPath,
   };
+  // 内訳は、入れたときか、元の記録に内訳があったとき（全部消した場合）だけ送る
+  if (items.length || rec.record?.items?.length) row.items = items;
   if (!row.day) { msg.textContent = '日付を入れてください'; return; }
-  if (minutes == null && !Object.keys(amounts).length && !row.mood && !row.note && !rec.photoBlob && !row.photo) {
-    msg.textContent = '何かひとつ入れてください（時間・量・気分・ひとこと・写真のどれか）';
+  if (minutes == null && !Object.keys(amounts).length && !items.length && !row.mood && !row.note && !rec.photoBlob && !row.photo) {
+    msg.textContent = '何かひとつ入れてください（時間・量・内訳・気分・ひとこと・写真のどれか）';
     return;
   }
   const before = snapshot(rec.hobbyId, row.day);

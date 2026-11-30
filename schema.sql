@@ -58,6 +58,8 @@ create table if not exists public.hobby_records (
   created_at  timestamptz not null default now()
 );
 create index if not exists hobby_records_user_day on public.hobby_records (user_id, day);
+-- 記録の内訳：[{name: 'プッシュアップ', value: 30, unit: '回'}, ...]
+alter table public.hobby_records add column if not exists items jsonb not null default '[]';
 
 -- 年表（目標の作成・変更・達成・自己ベストなど）
 create table if not exists public.hobby_events (

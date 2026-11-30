@@ -3,7 +3,7 @@
 const HOBBY_FIELDS = ['name', 'icon', 'color', 'sort_order', 'archived', 'heat_basis'];
 const GOAL_FIELDS = ['hobby_id', 'parent_id', 'title', 'kind', 'period', 'metric', 'target', 'unit', 'input_mode',
   'direction', 'start_value', 'start_date', 'due_date', 'status', 'done_at', 'sort_order'];
-const RECORD_FIELDS = ['hobby_id', 'day', 'minutes', 'amounts', 'mood', 'note', 'photo'];
+const RECORD_FIELDS = ['hobby_id', 'day', 'minutes', 'amounts', 'items', 'mood', 'note', 'photo'];
 const EVENT_FIELDS = ['hobby_id', 'goal_id', 'kind', 'title', 'detail', 'reason', 'day'];
 const BUCKET = 'hobby-photos';
 
