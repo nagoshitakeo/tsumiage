@@ -832,8 +832,9 @@ function renderRecordGoals() {
   const amounts = { ...saved, ...typed };
   const recs = recsOf(rec.hobbyId).filter(r => r.id !== rec.record?.id);
   const day = recordForm.day.value || todayStr();
-  // 大目標の量で数える小目標は、大目標の欄に入れれば済むので欄を出さない
-  const goals = goalsOf(rec.hobbyId).filter(g => takesAmount(g) && (g.status === 'active' || amounts[g.id] != null) && !(g._sumFrom && amounts[g.id] == null));
+  // 大目標の量・測定値で動く小目標は、大目標の欄に入れれば済むので欄を出さない
+  const goals = goalsOf(rec.hobbyId).filter(g => takesAmount(g) && (g.status === 'active' || amounts[g.id] != null)
+    && !((g._sumFrom || g._measureFrom) && amounts[g.id] == null));
   $('#record-goals').replaceChildren(...goals.map(g => {
     let hint;
     if (g.kind === 'habit') {
@@ -956,11 +957,12 @@ async function afterRecord(r, before) {
   const others = recs.filter(x => x.id !== r.id);
   const msgs = [];
   for (const g of goalsOf(r.hobby_id).filter(g => g.status === 'active' && (g.kind === 'total' || g.kind === 'reach'))) {
-    if (r.amounts?.[g.id] == null && !(g._sumFrom && r.amounts?.[g._sumFrom] != null)) continue;
+    const from = g._sumFrom || g._measureFrom; // 大目標に入れた量・測定値で動く小目標
+    if (r.amounts?.[g.id] == null && !(from && r.amounts?.[from] != null)) continue;
     if (isReached(g, recs)) {
       await setGoalStatus(g, 'done', r.day, false);
       msgs.push(`🎉「${g.title}」達成！`);
-    } else if (g.kind === 'reach') {
+    } else if (g.kind === 'reach' && !g._measureFrom) { // 自己ベストは大目標の側で1回だけ
       const prev = reachStats(g, others).best;
       const v = Number(r.amounts[g.id]);
       if (prev && isBetter(g, v, prev.value)) {

@@ -108,10 +108,18 @@ export function habitStats(goal, recs, today) {
 }
 
 // 記録のうち、その目標の量・測定値が入っているもの（日付順）
-export const goalPoints = (goal, recs) => recs
-  .filter(r => r.amounts && r.amounts[goal.id] != null && r.amounts[goal.id] !== '')
-  .map(r => ({ day: r.day, value: Number(r.amounts[goal.id]), at: r.created_at || '' }))
-  .sort((a, b) => a.day.localeCompare(b.day) || a.at.localeCompare(b.at));
+// 到達の小目標で _measureFrom（大目標のID）があれば、大目標の測定値も同じものとして使う
+export const goalPoints = (goal, recs) => {
+  const ids = [goal.id, goal._measureFrom].filter(Boolean);
+  const pts = [];
+  for (const r of recs) {
+    for (const id of ids) {
+      const v = r.amounts?.[id];
+      if (v != null && v !== '') pts.push({ day: r.day, value: Number(v), at: r.created_at || '' });
+    }
+  }
+  return pts.sort((a, b) => a.day.localeCompare(b.day) || a.at.localeCompare(b.at));
+};
 
 // 積み上げの今の値（足していく／今の合計を入れる）
 export function totalValue(goal, recs) {
@@ -128,12 +136,17 @@ export function totalValue(goal, recs) {
 
 // 小目標が「大目標と同じ量を、自分の期間だけ数える」ものなら、大目標のIDを _sumFrom に入れる
 // 条件：どちらも「やった分を足す」積み上げで、単位が同じ。こうすると記録は大目標に入れるだけで済む
+// 到達の小目標も、大目標が到達で単位と方向が同じなら _measureFrom に大目標のIDを入れる（体重85kgの下の105kg・100kg…）
+// 測った値は1つなので、記録は大目標に入れるだけで全部の小目標に効く
 export function linkSumGoals(goals) {
   const byId = new Map(goals.map(g => [g.id, g]));
   const adds = g => g && g.kind === 'total' && g.input_mode !== 'total';
+  const sameUnit = (a, b) => (a.unit || '') === (b.unit || '');
   for (const g of goals) {
     const p = byId.get(g.parent_id);
-    g._sumFrom = adds(g) && adds(p) && (g.unit || '') === (p.unit || '') ? p.id : null;
+    g._sumFrom = adds(g) && adds(p) && sameUnit(g, p) ? p.id : null;
+    // 単位に加えて「上げる／下げる」も同じときだけ（体重(下げる)の下のベンチプレス(上げる)を同じ値と取り違えない）
+    g._measureFrom = g.kind === 'reach' && p?.kind === 'reach' && sameUnit(g, p) && (g.direction || 'up') === (p.direction || 'up') ? p.id : null;
   }
   return goals;
 }
@@ -296,7 +309,7 @@ export function insights(hobbies, goals, records, today) {
       if (g.kind === 'check' && g.due_date && diffDays(today, g.due_date) <= 7) {
         add('warn', hb, g, 'due', `「${g.title}」の期限まであと${diffDays(today, g.due_date)}日`, 'goal');
       }
-      if (g.kind === 'reach') {
+      if (g.kind === 'reach' && !g._measureFrom) { // 大目標の測定値を使う小目標は、大目標の側で1回だけ知らせる
         const last = p.points.length ? p.points[p.points.length - 1].day : null;
         const since = last ? diffDays(last, today) : diffDays(g.start_date, today);
         if (since >= 14) add('info', hb, g, 'measure', last ? `「${g.title}」最後に測ってから${since}日たっています` : `「${g.title}」まだ一度も測っていません`, 'record');
