@@ -1,0 +1,1087 @@
+import { createStore } from './store.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
+import {
+  addDays, diffDays, todayStr, dayLabel, shortDay, weekStartOf, monthStartOf, monthEndOf, parseDay, fmtDay,
+  fmtMinutes, fmtNum, MOODS, moodEmoji, GOAL_KINDS, habitStats, goalProgress, reachStats, isReached, isBetter,
+  hobbyBadges, nextBadge, summarize, activityByDay,
+} from './logic.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+// 小さなDOM組み立て：h('div', {class: 'x', onclick}, 子要素...)
+function h(tag, attrs, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'style') e.style.cssText = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat(Infinity)) if (c != null && c !== false) e.append(c instanceof Node ? c : String(c));
+  return e;
+}
+const pbar = (pct, color) => h('div', { class: 'pbar', style: color ? `--c:${color}` : null }, h('i', { style: `width:${Math.round(pct * 100)}%` }));
+
+const ls = {
+  get(k, def) { try { const v = localStorage.getItem(k); return v == null ? def : JSON.parse(v); } catch { return def; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 無視 */ } },
+};
+
+const hasMouse = matchMedia('(pointer: fine)').matches;
+const isNarrow = () => matchMedia('(max-width: 700px)').matches;
+
+const state = {
+  hobbies: [], goals: [], records: [], events: [],
+  photoUrls: new Map(), // path -> { url, at }
+  route: { name: 'home' },
+  sum: { unit: ls.get('ts.sumUnit', 'week'), anchor: todayStr() },
+  tlFilter: null,
+  showAllRecords: false,
+};
+let store;
+
+// ---------- データの参照 ----------
+const hobbyById = id => state.hobbies.find(x => x.id === id);
+const goalsOf = hid => state.goals.filter(g => g.hobby_id === hid);
+const recsOf = hid => state.records.filter(r => r.hobby_id === hid);
+const activeHobbies = () => state.hobbies.filter(x => !x.archived);
+const habitGoalsOf = hid => goalsOf(hid).filter(g => g.kind === 'habit' && g.status === 'active');
+
+// ---------- 起動 ----------
+init();
+navigator.serviceWorker?.register('sw.js').catch(() => { /* 使えない環境では普通に動く */ });
+
+async function init() {
+  try {
+    // URL に ?demo を付けると、本番の設定があっても端末内保存のデモモードで動く（動作確認用）
+    const demo = new URLSearchParams(location.search).has('demo');
+    store = await createStore(demo ? '' : SUPABASE_URL, SUPABASE_ANON_KEY);
+  } catch (e) {
+    document.body.textContent = '読み込みに失敗しました：' + e.message;
+    return;
+  }
+  bindStatic();
+  store.onAuthChange(user => { if (!user) showLogin(); });
+  if (await store.getUser()) await startApp(); else showLogin();
+}
+
+function showLogin() {
+  $('#app').hidden = true;
+  $('#login').hidden = false;
+}
+
+async function startApp() {
+  $('#login').hidden = true;
+  $('#app').hidden = false;
+  $('#demo-note').hidden = store.mode !== 'local';
+  $('#seed-item').hidden = store.mode !== 'local';
+  $('#logout-item').hidden = store.mode === 'local';
+  if (store.mode === 'local' && store.isEmpty()) await loadSeed();
+  await loadAll();
+  window.addEventListener('hashchange', route);
+  route();
+}
+
+async function loadSeed() {
+  const { buildSeed } = await import('./seed.js');
+  store.replaceAll(await buildSeed(todayStr()));
+  state.photoUrls.clear();
+}
+
+async function loadAll() {
+  try {
+    [state.hobbies, state.goals, state.records, state.events] = await Promise.all([
+      store.hobbies.list(), store.goals.list(), store.records.list(), store.events.list(),
+    ]);
+  } catch (e) {
+    toast('読み込みに失敗しました：' + e.message);
+  }
+}
+
+// ---------- 画面の切り替え（#/ #/hobby/ID #/summary #/timeline） ----------
+function route() {
+  const [, a, b] = (location.hash.slice(1) || '/').split('/');
+  const next = a === 'hobby' && hobbyById(b) ? { name: 'hobby', id: b }
+    : a === 'summary' ? { name: 'summary' }
+    : a === 'timeline' ? { name: 'timeline' }
+    : { name: 'home' };
+  const changed = JSON.stringify(next) !== JSON.stringify(state.route);
+  state.route = next;
+  if (changed) state.showAllRecords = false;
+  render(changed);
+}
+
+function render(toTop = false) {
+  const view = $('#view');
+  const scroll = view.scrollTop;
+  const tab = state.route.name === 'hobby' ? 'home' : state.route.name;
+  $$('[data-tab]').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
+  const page = state.route.name === 'hobby' ? renderHobby(state.route.id)
+    : state.route.name === 'summary' ? renderSummary()
+    : state.route.name === 'timeline' ? renderTimeline()
+    : renderHome();
+  view.replaceChildren(page);
+  view.scrollTop = toTop ? 0 : scroll;
+  hydratePhotos(view);
+}
+
+// ---------- 目標の表示用の文言 ----------
+function goalInfo(g, recs, today) {
+  const p = goalProgress(g, recs, today);
+  const nums = [];
+  const pills = [];
+  const unit = g.unit || '';
+  if (g.kind === 'habit') {
+    const per = g.period === 'week' ? '今週' : '今日';
+    nums.push(per, ' ', h('b', null, `${fmtNum(p.value)}/${fmtNum(p.target)}${p.unitLabel}`));
+    if (p.met) pills.push(h('span', { class: 'pill ok' }, '✓ 達成'));
+    if (p.streak) pills.push(h('span', { class: 'pill fire' }, `🔥 ${p.streak}${g.period === 'week' ? '週' : '日'}連続`));
+    if (p.best > 1) pills.push(h('span', { class: 'pill' }, `最長 ${p.best}${g.period === 'week' ? '週' : '日'}`));
+    if (g.period !== 'week' && p.weekDays) pills.push(h('span', { class: 'pill' }, `今週 ${p.weekMet}/${p.weekDays}日`));
+  } else if (g.kind === 'total') {
+    nums.push(h('b', null, `${fmtNum(p.value)} / ${fmtNum(p.target)}${unit}`), ` (${Math.round(p.pct * 100)}%)`);
+    if (g.status === 'active' && g.due_date) {
+      if (p.daysLeft < 0) pills.push(h('span', { class: 'pill late' }, `期限切れ（${shortDay(g.due_date)}）`));
+      else if (p.predicted) {
+        pills.push(p.onTrack
+          ? h('span', { class: 'pill ok' }, `このペースなら ${shortDay(p.predicted)} 達成`)
+          : h('span', { class: 'pill late' }, `このペースだと ${shortDay(p.predicted)}（期限 ${shortDay(g.due_date)}）`));
+      }
+      if (p.daysLeft >= 0) pills.push(h('span', { class: 'pill' }, `あと${p.daysLeft}日・1日${fmtNum(Math.ceil(p.needPerDay * 10) / 10)}${unit}`));
+    }
+  } else if (g.kind === 'reach') {
+    nums.push(p.value == null ? '未計測' : h('b', null, `${fmtNum(p.value)}${unit}`));
+    nums.push(` → 目標 ${fmtNum(p.target)}${unit}`);
+    if (p.base != null) nums.push(`（はじめ ${fmtNum(p.base)}）`);
+    if (p.best && p.points.length > 1) pills.push(h('span', { class: 'pill' }, `🏅 ベスト ${fmtNum(p.best.value)}${unit}`));
+    if (g.status === 'active' && g.due_date) pills.push(h('span', { class: p.daysLeft < 0 ? 'pill late' : 'pill' }, p.daysLeft < 0 ? `期限切れ（${shortDay(g.due_date)}）` : `期限 ${shortDay(g.due_date)}・あと${p.daysLeft}日`));
+  } else if (g.status === 'active' && g.due_date) {
+    const left = diffDays(today, g.due_date);
+    pills.push(h('span', { class: left < 0 ? 'pill late' : 'pill' }, left < 0 ? `期限切れ（${shortDay(g.due_date)}）` : `期限 ${shortDay(g.due_date)}・あと${left}日`));
+  }
+  if (g.status === 'done') pills.unshift(h('span', { class: 'pill ok' }, `🎉 達成 ${g.done_at ? shortDay(g.done_at) : ''}`));
+  if (g.status === 'dropped') pills.unshift(h('span', { class: 'pill' }, 'やめた'));
+  return { p, nums, pills };
+}
+
+// 到達目標の推移の小さなグラフ
+function sparkline(g, points, color) {
+  if (points.length < 2) return null;
+  const W = 300, H = 56, P = 4;
+  const t0 = parseDay(points[0].day), t1 = parseDay(todayStr());
+  const span = Math.max(1, (t1 - t0) / 86400000);
+  const vals = points.map(p => p.value).concat(Number(g.target));
+  const min = Math.min(...vals), max = Math.max(...vals), rng = max - min || 1;
+  const x = d => P + ((parseDay(d) - t0) / 86400000 / span) * (W - P * 2);
+  const y = v => H - P - ((v - min) / rng) * (H - P * 2);
+  const pts = points.map(p => `${x(p.day).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
+  // 横に伸び縮みさせるので文字は入れない（目標値は点線で示す）
+  const svg = h('div', { style: `--c:${color}`, title: `点線＝目標 ${fmtNum(Number(g.target))}${g.unit || ''}` });
+  svg.innerHTML = `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <line class="target" x1="${P}" x2="${W - P}" y1="${y(g.target)}" y2="${y(g.target)}" vector-effect="non-scaling-stroke"></line>
+    <polyline class="line" points="${pts}" vector-effect="non-scaling-stroke"></polyline></svg>`;
+  return svg;
+}
+
+// カレンダーの塗りつぶし（weeks 週ぶん）
+function heatmap(recs, color, weeks, { small = false, months = false } = {}) {
+  const today = todayStr();
+  const act = activityByDay(recs);
+  const first = addDays(weekStartOf(today), -7 * (weeks - 1));
+  const cells = [];
+  const monthLabels = [];
+  let prevMonth = null;
+  for (let w = 0; w < weeks; w++) {
+    const ws = addDays(first, w * 7);
+    const m = parseDay(ws).getMonth();
+    monthLabels.push(h('span', { style: `width:var(--cell)` }, m !== prevMonth ? `${m + 1}月` : ''));
+    prevMonth = m;
+    for (let d = 0; d < 7; d++) {
+      const day = addDays(ws, d);
+      const a = act.get(day);
+      const level = !a ? 0 : a.minutes === 0 ? 1 : a.minutes <= 20 ? 1 : a.minutes <= 40 ? 2 : a.minutes <= 60 ? 3 : 4;
+      cells.push(h('i', {
+        'data-l': level, class: [day > today && 'future', day === today && 'today'].filter(Boolean).join(' ') || null,
+        title: `${dayLabel(day)} ${a ? (a.minutes ? fmtMinutes(a.minutes) : `${a.count}件`) : '-'}`,
+      }));
+    }
+  }
+  const grid = h('div', { class: `heat${small ? ' small' : ''}`, style: `--c:${color}` }, cells);
+  if (!months) return grid;
+  const legend = h('div', { class: 'heat-legend' }, '少', [0, 1, 2, 3, 4].map(l => h('i', { style: `background:${l ? `color-mix(in srgb, ${color} ${[0, 30, 55, 80, 100][l]}%, var(--heat0))` : 'var(--heat0)'}` })), '多');
+  return h('div', { class: 'heat-wrap' }, h('div', { class: 'heat-months', style: `--cell:${small ? 9 : 11}px` }, monthLabels), grid, legend);
+}
+
+// ---------- ホーム ----------
+function renderHome() {
+  const today = todayStr();
+  const hobbies = activeHobbies();
+  const page = h('div', { class: 'page' });
+
+  if (!hobbies.length) {
+    page.append(h('div', { class: 'card empty' },
+      h('p', null, 'まずは趣味を登録しましょう'),
+      h('button', { class: 'primary', onclick: openHobbies }, '＋ 趣味を追加')));
+    return page;
+  }
+
+  // 今日の習慣
+  const habits = hobbies.flatMap(hb => habitGoalsOf(hb.id).map(g => ({ hb, g, s: habitStats(g, recsOf(hb.id), today) })));
+  const metCount = habits.filter(x => x.s.met).length;
+  page.append(h('section', null,
+    h('div', { class: 'section-h' }, h('h2', null, `今日 ${dayLabel(today)}`), habits.length ? h('span', { class: 'hint' }, `習慣 ${metCount}/${habits.length} 達成`) : null),
+    habits.length
+      ? h('div', { class: 'today-list' }, habits.map(({ hb, g, s }) => h('div', {
+        class: `habit-row${s.met ? ' met' : ''}`, style: `--c:${hb.color}`,
+        onclick: () => openRecord({ hobby_id: hb.id }),
+      },
+      h('span', { class: 'icon' }, hb.icon),
+      h('span', { class: 'name' }, hb.name, h('small', null, g.title)),
+      h('span', { class: 'right' },
+        s.met ? h('span', { class: 'check-mark' }, '✓') : null,
+        h('span', null, `${fmtNum(s.value)}/${fmtNum(s.target)}${s.unitLabel}`),
+        s.streak ? h('span', { class: 'pill fire' }, `🔥${s.streak}`) : null),
+      pbar(Math.min(1, s.value / s.target), hb.color))))
+      : h('p', { class: 'hint' }, '習慣の目標（毎日30分など）を作ると、ここに今日の進み具合が出ます')));
+
+  // 趣味ごとのカード
+  page.append(h('section', null,
+    h('div', { class: 'section-h' }, h('h2', null, '趣味')),
+    h('div', { class: 'hobby-grid' }, hobbies.map(hb => hobbyCard(hb, today)))));
+
+  // 最近の達成
+  const since = addDays(today, -30);
+  const feed = [
+    ...state.events.filter(e => (e.kind === 'goal_done' || e.kind === 'best') && e.day >= since)
+      .map(e => ({ day: e.day, hb: hobbyById(e.hobby_id), icon: e.kind === 'best' ? '🏅' : '🎉', text: e.title })),
+    ...hobbies.flatMap(hb => hobbyBadges(recsOf(hb.id), habitGoalsOf(hb.id), today)
+      .filter(b => b.day >= since).map(b => ({ day: b.day, hb, icon: b.icon, text: b.label }))),
+  ].filter(x => x.hb).sort((a, b) => b.day.localeCompare(a.day)).slice(0, 8);
+  if (feed.length) {
+    page.append(h('section', null,
+      h('div', { class: 'section-h' }, h('h2', null, '最近のプチ達成'), h('a', { href: '#/timeline', class: 'hint' }, '年表を見る ›')),
+      h('div', { class: 'card feed' }, feed.map(f => h('div', { class: 'feed-item' },
+        h('span', { class: 'd' }, shortDay(f.day)), h('span', { class: 'k' }, f.icon),
+        h('span', null, `${f.hb.icon} ${f.text}`))))));
+  }
+  return page;
+}
+
+function hobbyCard(hb, today) {
+  const recs = recsOf(hb.id);
+  const habits = habitGoalsOf(hb.id).map(g => habitStats(g, recs, today));
+  const streak = Math.max(0, ...habits.map(s => s.streak));
+  const weekMin = recs.filter(r => r.day >= weekStartOf(today)).reduce((s, r) => s + (r.minutes || 0), 0);
+  const goals = goalsOf(hb.id).filter(g => g.status === 'active' && g.kind !== 'habit')
+    .sort((a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999')).slice(0, 3);
+  const nb = nextBadge(recs);
+  return h('div', { class: 'card hobby-card', style: `--c:${hb.color}`, onclick: () => { location.hash = `#/hobby/${hb.id}`; } },
+    h('div', { class: 'head' },
+      h('span', { class: 'icon' }, hb.icon), h('h3', null, hb.name),
+      streak ? h('span', { class: 'pill fire' }, `🔥 ${streak}`) : null,
+      h('span', { class: 'pill' }, `今週 ${fmtMinutes(weekMin)}`)),
+    heatmap(recs, hb.color, isNarrow() ? 22 : 18, { small: true }),
+    goals.map(g => {
+      const { p } = goalInfo(g, recs, today);
+      const right = g.kind === 'total' ? `${fmtNum(p.value)}/${fmtNum(p.target)}${g.unit || ''}`
+        : g.kind === 'reach' ? `${p.value == null ? '-' : fmtNum(p.value)}→${fmtNum(p.target)}${g.unit || ''}`
+        : g.due_date ? `〜${shortDay(g.due_date)}` : '';
+      return h('div', { class: 'mini-goal' },
+        h('div', { class: 'lbl' }, h('span', null, `${GOAL_KINDS[g.kind].icon} ${g.title}`), h('span', { class: 'hint' }, right)),
+        pbar(p.pct, hb.color));
+    }),
+    nb ? h('div', { class: 'next-badge' }, `次のバッジ：${nb.label}（${nb.rest}）`) : null);
+}
+
+// ---------- 趣味の詳細 ----------
+function renderHobby(id) {
+  const hb = hobbyById(id);
+  const today = todayStr();
+  const recs = recsOf(id);
+  const goals = goalsOf(id);
+  const habits = habitGoalsOf(id).map(g => habitStats(g, recs, today));
+  const total = recs.reduce((s, r) => s + (r.minutes || 0), 0);
+  const weekMin = recs.filter(r => r.day >= weekStartOf(today)).reduce((s, r) => s + (r.minutes || 0), 0);
+  const page = h('div', { class: 'page', style: `--c:${hb.color}` });
+
+  page.append(h('div', { class: 'hobby-head' },
+    h('a', { href: '#/', class: 'hint' }, '‹ ホーム'),
+    h('span', { class: 'icon' }, hb.icon), h('h2', null, hb.name),
+    h('span', { class: 'spacer' }),
+    h('button', { onclick: () => openGoal(null, { hobby_id: id }) }, '＋ 目標'),
+    h('button', { class: 'primary', onclick: () => openRecord({ hobby_id: id }) }, '＋ 記録')));
+
+  page.append(h('div', { class: 'stats' },
+    h('div', { class: 'stat' }, h('b', null, fmtMinutes(total)), h('span', null, '累計時間')),
+    h('div', { class: 'stat' }, h('b', null, `${new Set(recs.map(r => r.day)).size}日`), h('span', null, '記録した日')),
+    h('div', { class: 'stat' }, h('b', null, fmtMinutes(weekMin)), h('span', null, '今週')),
+    h('div', { class: 'stat' }, h('b', null, habits.length ? `${Math.max(...habits.map(s => s.best))}` : '-'), h('span', null, '最長連続')),
+    h('div', { class: 'stat' }, h('b', null, `${goals.filter(g => g.status === 'done').length}`), h('span', null, '達成した目標'))));
+
+  page.append(h('section', { class: 'card' }, heatmap(recs, hb.color, isNarrow() ? 22 : 40, { months: true })));
+
+  // 目標（進行中は大目標→小目標の入れ子、終わったものは折りたたみ）
+  const active = goals.filter(g => g.status === 'active');
+  const closed = goals.filter(g => g.status !== 'active').sort((a, b) => (b.done_at || '').localeCompare(a.done_at || ''));
+  const isTop = g => !g.parent_id || !goals.some(p => p.id === g.parent_id && p.status === 'active');
+  const tops = active.filter(isTop);
+  page.append(h('section', null,
+    h('div', { class: 'section-h' }, h('h2', null, '目標'), h('span', { class: 'hint' }, 'タップで編集。変更は年表に残ります')),
+    tops.length ? h('div', { class: 'goal-tree' }, tops.map(g => {
+      const kids = active.filter(k => k.parent_id === g.id);
+      return h('div', { class: 'goal-tree' }, goalCard(g, recs, today, hb, true),
+        kids.length ? h('div', { class: 'children' }, kids.map(k => goalCard(k, recs, today, hb, false))) : null);
+    })) : h('p', { class: 'hint' }, 'まだ目標がありません。「＋ 目標」から作れます'),
+    closed.length ? h('details', { class: 'closed-goals' }, h('summary', null, `達成・やめた目標（${closed.length}）`),
+      h('div', { class: 'goal-tree' }, closed.map(g => goalCard(g, recs, today, hb, false)))) : null));
+
+  // バッジ
+  const badges = hobbyBadges(recs, habitGoalsOf(id), today);
+  const nb = nextBadge(recs);
+  page.append(h('section', null,
+    h('div', { class: 'section-h' }, h('h2', null, 'バッジ'), nb ? h('span', { class: 'hint' }, `次：${nb.label}（${nb.rest}）`) : null),
+    badges.length ? h('div', { class: 'badges' }, [...badges].reverse().map(b => h('span', { class: 'badge-chip' }, b.icon, b.label, h('small', null, shortDay(b.day)))))
+      : h('p', { class: 'hint' }, '記録を続けるとバッジが増えていきます')));
+
+  // 記録
+  const sorted = [...recs].sort((a, b) => b.day.localeCompare(a.day) || (b.created_at || '').localeCompare(a.created_at || ''));
+  const shown = state.showAllRecords ? sorted : sorted.slice(0, 20);
+  page.append(h('section', null,
+    h('div', { class: 'section-h' }, h('h2', null, '記録'), h('span', { class: 'hint' }, `${recs.length}件`)),
+    shown.length ? h('div', { class: 'records' }, shown.map(r => recordItem(r, hb))) : h('p', { class: 'hint' }, 'まだ記録がありません'),
+    sorted.length > shown.length ? h('button', { class: 'link', onclick: () => { state.showAllRecords = true; render(); } }, `すべて表示（あと${sorted.length - shown.length}件）`) : null));
+
+  // この趣味の年表
+  const items = timelineItems(id).slice(0, 12);
+  if (items.length) {
+    page.append(h('section', null,
+      h('div', { class: 'section-h' }, h('h2', null, '年表'), h('a', { href: '#/timeline', class: 'hint', onclick: () => { state.tlFilter = id; } }, 'すべて見る ›')),
+      h('div', { class: 'tl' }, items.map(tlItem))));
+  }
+  return page;
+}
+
+function goalCard(g, recs, today, hb, big) {
+  const { p, nums, pills } = goalInfo(g, recs, today);
+  const kids = state.goals.filter(k => k.parent_id === g.id);
+  const kidsDone = kids.filter(k => k.status === 'done').length;
+  const card = h('div', { class: `goal${big ? ' big' : ''} ${g.status}`, style: `--c:${hb.color}`, onclick: () => openGoal(g) },
+    h('div', { class: 'top' },
+      h('span', { class: 'kind', title: GOAL_KINDS[g.kind].label }, GOAL_KINDS[g.kind].icon),
+      h('span', { class: 'title' }, g.title),
+      g.kind === 'check' && g.status !== 'dropped' ? h('button', {
+        class: `check-btn${g.status === 'done' ? ' on' : ''}`, title: g.status === 'done' ? '未達成に戻す' : '達成にする',
+        onclick: ev => { ev.stopPropagation(); setGoalStatus(g, g.status === 'done' ? 'active' : 'done'); },
+      }, '✓') : null,
+      big && g.status === 'active' ? h('button', { class: 'small', onclick: ev => { ev.stopPropagation(); openGoal(null, { hobby_id: g.hobby_id, parent_id: g.id }); } }, '＋小目標') : null),
+    g.kind !== 'check' ? pbar(p.pct, hb.color) : null,
+    h('div', { class: 'nums' }, nums, kids.length ? h('span', null, `小目標 ${kidsDone}/${kids.length} 達成`) : null, pills));
+  if (g.kind === 'reach') card.append(sparkline(g, p.points, hb.color) || '');
+  return card;
+}
+
+function recordItem(r, hb) {
+  const amts = Object.entries(r.amounts || {}).map(([gid, v]) => {
+    const g = state.goals.find(x => x.id === gid);
+    if (!g) return null;
+    const sign = g.kind === 'total' && g.input_mode !== 'total' ? '+' : '';
+    return h('span', { class: 'pill' }, `${g.title}：${sign}${fmtNum(Number(v))}${g.unit || ''}`);
+  });
+  return h('div', { class: 'rec', onclick: () => openRecord({ record: r }) },
+    h('div', { class: 'h' }, h('b', null, dayLabel(r.day)), r.minutes ? h('span', null, fmtMinutes(r.minutes)) : null, r.mood ? h('span', null, moodEmoji(r.mood)) : null,
+      state.route.name !== 'hobby' ? h('span', { class: 'hint' }, `${hb.icon} ${hb.name}`) : null),
+    amts.some(Boolean) ? h('div', { class: 'amts' }, amts) : null,
+    r.note ? h('div', { class: 'note' }, r.note) : null,
+    r.photo ? photoImg(r, hb) : null);
+}
+
+function photoImg(r, hb) {
+  return h('img', { class: 'thumb', 'data-photo': r.photo, alt: '', loading: 'lazy',
+    onclick: ev => { ev.stopPropagation(); openPhoto(r, hb); } });
+}
+
+// ---------- 年表 ----------
+const TL_ICONS = { goal_created: '🚩', goal_changed: '✏️', goal_done: '🎉', best: '🏅', goal_dropped: '🍂', goal_reopened: '↩️' };
+
+function timelineItems(hobbyId) {
+  const today = todayStr();
+  const hobbies = hobbyId ? [hobbyById(hobbyId)] : state.hobbies;
+  const items = [
+    ...state.events.filter(e => !hobbyId || e.hobby_id === hobbyId).map(e => ({
+      day: e.day, at: e.created_at || '', hb: hobbyById(e.hobby_id), icon: TL_ICONS[e.kind] || '・', title: e.title,
+      detail: e.detail, reason: e.reason, big: e.kind === 'goal_done' || e.kind === 'best',
+    })),
+    ...hobbies.flatMap(hb => hobbyBadges(recsOf(hb.id), goalsOf(hb.id).filter(g => g.kind === 'habit'), today)
+      .map(b => ({ day: b.day, at: '', hb, icon: b.icon, title: `バッジ「${b.label}」`, big: true }))),
+  ];
+  return items.filter(x => x.hb).sort((a, b) => b.day.localeCompare(a.day) || b.at.localeCompare(a.at));
+}
+
+function tlItem(x) {
+  return h('div', { class: `tl-item${x.big ? ' big' : ''}`, style: `--c:${x.hb.color}` },
+    h('div', { class: 'top' }, h('span', { class: 'd' }, dayLabel(x.day)), h('span', null, x.icon), h('b', null, x.title), h('span', { class: 'hint' }, `${x.hb.icon} ${x.hb.name}`)),
+    x.detail ? h('div', { class: 'detail' }, x.detail) : null,
+    x.reason ? h('div', { class: 'reason' }, x.reason) : null);
+}
+
+function renderTimeline() {
+  const page = h('div', { class: 'page' });
+  const f = state.tlFilter && hobbyById(state.tlFilter) ? state.tlFilter : null;
+  page.append(h('div', { class: 'section-h' }, h('h2', null, '年表'), h('span', { class: 'hint' }, '目標を立てた・変えた・達成した・自己ベスト・バッジ')));
+  page.append(h('div', { class: 'filter' },
+    h('button', { class: f ? null : 'on', onclick: () => { state.tlFilter = null; render(); } }, 'すべて'),
+    state.hobbies.map(hb => h('button', { class: f === hb.id ? 'on' : null, onclick: () => { state.tlFilter = hb.id; render(); } }, `${hb.icon} ${hb.name}`))));
+  const items = timelineItems(f);
+  if (!items.length) { page.append(h('p', { class: 'empty' }, 'まだ何もありません')); return page; }
+  const byMonth = new Map();
+  for (const x of items) {
+    const k = x.day.slice(0, 7);
+    if (!byMonth.has(k)) byMonth.set(k, []);
+    byMonth.get(k).push(x);
+  }
+  for (const [k, xs] of byMonth) {
+    const [y, m] = k.split('-');
+    page.append(h('section', { class: 'tl-month' }, h('h3', null, `${y}年${Number(m)}月`), h('div', { class: 'tl' }, xs.map(tlItem))));
+  }
+  return page;
+}
+
+// ---------- サマリ ----------
+function sumRange() {
+  const { unit, anchor } = state.sum;
+  if (unit === 'week') { const s = weekStartOf(anchor); return [s, addDays(s, 6), `${shortDay(s)} 〜 ${shortDay(addDays(s, 6))}`]; }
+  if (unit === 'month') { const d = parseDay(anchor); return [monthStartOf(anchor), monthEndOf(anchor), `${d.getFullYear()}年${d.getMonth() + 1}月`]; }
+  if (unit === 'year') { const y = anchor.slice(0, 4); return [`${y}-01-01`, `${y}-12-31`, `${y}年`]; }
+  const first = state.records.reduce((m, r) => (r.day < m ? r.day : m), todayStr());
+  return [first, todayStr(), '全期間'];
+}
+
+function moveSum(step) {
+  const { unit, anchor } = state.sum;
+  const d = parseDay(anchor);
+  if (unit === 'week') state.sum.anchor = addDays(anchor, step * 7);
+  else if (unit === 'month') state.sum.anchor = fmtDay(new Date(d.getFullYear(), d.getMonth() + step, 1));
+  else if (unit === 'year') state.sum.anchor = fmtDay(new Date(d.getFullYear() + step, 0, 1));
+  render();
+}
+
+// 期間内の時間を、日別（週・月）か月別（年・全期間）の積み上げ棒グラフに
+function sumChart(from, to, hobbies) {
+  const byMonth = state.sum.unit === 'year' || state.sum.unit === 'all';
+  const buckets = [];
+  if (byMonth) {
+    for (let d = monthStartOf(from); d <= to; d = fmtDay(new Date(parseDay(d).getFullYear(), parseDay(d).getMonth() + 1, 1))) {
+      buckets.push({ from: d, to: monthEndOf(d), label: `${parseDay(d).getMonth() + 1}月` });
+    }
+  } else {
+    for (let d = from; d <= to; d = addDays(d, 1)) buckets.push({ from: d, to: d, label: state.sum.unit === 'week' ? dayLabel(d).slice(-3) : String(parseDay(d).getDate()) });
+  }
+  const data = buckets.map(b => hobbies.map(hb => state.records.filter(r => r.hobby_id === hb.id && r.day >= b.from && r.day <= b.to).reduce((s, r) => s + (r.minutes || 0), 0)));
+  // 目盛りがきりのいい時間になるよう、最大値を偶数時間に切り上げる
+  const max = Math.ceil(Math.max(60, ...data.map(xs => xs.reduce((a, c) => a + c, 0))) / 120) * 120;
+  const W = 640, H = 160, L = 30, B = 18, bw = (W - L) / buckets.length;
+  let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+  for (const f of [0.5, 1]) {
+    const y = H - B - (H - B - 6) * f;
+    svg += `<line class="grid" x1="${L}" x2="${W}" y1="${y}" y2="${y}"></line><text x="0" y="${y + 3}">${Math.round(max * f / 60)}h</text>`;
+  }
+  buckets.forEach((b, i) => {
+    let acc = 0;
+    hobbies.forEach((hb, j) => {
+      const v = data[i][j];
+      if (!v) return;
+      const hgt = (H - B - 6) * v / max;
+      const y = H - B - (H - B - 6) * acc / max - hgt;
+      svg += `<rect x="${L + i * bw + bw * 0.15}" y="${y}" width="${bw * 0.7}" height="${hgt}" fill="${hb.color}"><title>${b.label} ${hb.name} ${fmtMinutes(v)}</title></rect>`;
+      acc += v;
+    });
+    const every = buckets.length > 16 ? Math.ceil(buckets.length / 10) : 1;
+    if (i % every === 0) svg += `<text x="${L + i * bw + bw / 2}" y="${H - 4}" text-anchor="middle">${b.label}</text>`;
+  });
+  const wrap = h('div', { class: 'card' });
+  wrap.innerHTML = svg + '</svg>';
+  return wrap;
+}
+
+function renderSummary() {
+  const [from, to, label] = sumRange();
+  const s = summarize(state.hobbies, state.records, state.events, from, to);
+  const page = h('div', { class: 'page' });
+  const unit = state.sum.unit;
+  page.append(h('div', { class: 'period-bar' },
+    h('div', { class: 'seg' }, [['week', '週'], ['month', '月'], ['year', '年'], ['all', '全期間']].map(([u, l]) =>
+      h('button', { class: unit === u ? 'on' : null, onclick: () => { state.sum.unit = u; ls.set('ts.sumUnit', u); render(); } }, l))),
+    h('span', { class: 'spacer' }),
+    unit !== 'all' ? h('button', { class: 'icon', onclick: () => moveSum(-1) }, '‹') : null,
+    h('span', { class: 'label' }, label),
+    unit !== 'all' ? h('button', { class: 'icon', onclick: () => moveSum(1) }, '›') : null,
+    unit !== 'all' ? h('button', { onclick: () => { state.sum.anchor = todayStr(); render(); } }, '今') : null));
+
+  page.append(h('div', { class: 'stats' },
+    h('div', { class: 'stat' }, h('b', null, fmtMinutes(s.minutes)), h('span', null, '合計時間')),
+    h('div', { class: 'stat' }, h('b', null, `${s.days}日`), h('span', null, '記録した日')),
+    h('div', { class: 'stat' }, h('b', null, `${s.done}`), h('span', null, '達成した目標')),
+    h('div', { class: 'stat' }, h('b', null, `${s.bests}`), h('span', null, '自己ベスト'))));
+
+  const activeRows = s.rows.filter(r => r.count || r.done.length);
+  page.append(sumChart(from, to, state.hobbies));
+
+  if (activeRows.length) {
+    const maxMin = Math.max(1, ...activeRows.map(r => r.minutes));
+    page.append(h('div', { class: 'card', style: 'display:grid;gap:8px' }, activeRows.map(r => h('div', { class: 'hbar', style: `--c:${r.hobby.color}` },
+      h('span', null, `${r.hobby.icon} ${r.hobby.name}`), pbar(r.minutes / maxMin, r.hobby.color), h('span', { class: 'hint' }, `${fmtMinutes(r.minutes)}・${r.days}日`)))));
+  }
+
+  for (const r of activeRows) {
+    const photos = state.records.filter(x => x.hobby_id === r.hobby.id && x.day >= from && x.day <= to && x.photo).slice(-12);
+    page.append(h('section', { class: 'card sum-hobby', style: `--c:${r.hobby.color}` },
+      h('div', { class: 'head' }, h('span', null, r.hobby.icon), h('h3', null, r.hobby.name), h('span', { class: 'pill' }, fmtMinutes(r.minutes)), h('span', { class: 'pill' }, `${r.days}日`)),
+      r.moods.some(Boolean) ? h('div', { class: 'mood-dist' }, '気分', MOODS.map(([v, e]) => r.moods[5 - v] ? h('span', null, `${e}×${r.moods[5 - v]}`) : null)) : null,
+      r.done.length ? h('div', null, r.done.map(e => h('div', null, `🎉 ${shortDay(e.day)} ${e.title}`))) : null,
+      r.bests.length ? h('div', null, r.bests.map(e => h('div', null, `🏅 ${shortDay(e.day)} ${e.title}`))) : null,
+      r.notes.length ? h('div', { class: 'sum-notes' }, r.notes.slice(-5).reverse().map(x => h('div', null, `${shortDay(x.day)} ${moodEmoji(x.mood)} ${x.note}`))) : null,
+      photos.length ? h('div', { class: 'photo-strip' }, photos.map(x => photoImg(x, r.hobby))) : null));
+  }
+  const rest = s.rows.filter(r => !r.count && !r.done.length && !r.hobby.archived);
+  if (rest.length) page.append(h('p', { class: 'hint' }, `お休み：${rest.map(r => `${r.hobby.icon}${r.hobby.name}`).join('、')}`));
+  if (!activeRows.length) page.append(h('p', { class: 'empty' }, 'この期間の記録はありません'));
+  return page;
+}
+
+// ---------- 写真 ----------
+async function hydratePhotos(root) {
+  const imgs = $$('img[data-photo]', root).filter(i => !i.getAttribute('src'));
+  const fresh = p => { const c = state.photoUrls.get(p); return c && Date.now() - c.at < 50 * 60 * 1000; };
+  const need = [...new Set(imgs.map(i => i.dataset.photo))].filter(p => !fresh(p));
+  if (need.length) {
+    try {
+      const urls = await store.photoUrls(need);
+      for (const [p, url] of Object.entries(urls)) state.photoUrls.set(p, { url, at: Date.now() });
+    } catch { /* 表示できないだけなので無視 */ }
+  }
+  for (const i of imgs) { const c = state.photoUrls.get(i.dataset.photo); if (c) i.src = c.url; }
+}
+
+// 長い辺1280px・画質60%のJPGに縮める
+async function compressImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => {
+      const i = new Image();
+      i.onload = () => res(i);
+      i.onerror = () => rej(new Error('画像を読み込めませんでした'));
+      i.src = url;
+    });
+    const scale = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * scale);
+    c.height = Math.round(img.naturalHeight * scale);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return await new Promise(res => c.toBlob(res, 'image/jpeg', 0.6));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function openPhoto(r, hb) {
+  const c = state.photoUrls.get(r.photo);
+  $('#photo-big').src = c?.url || '';
+  $('#photo-cap').textContent = `${hb.icon} ${hb.name}　${dayLabel(r.day)}${r.note ? `　${r.note}` : ''}`;
+  openDialog($('#photo-dlg'));
+}
+
+// ---------- 記録ダイアログ ----------
+const recordDlg = $('#record-dlg');
+const recordForm = $('#record-form');
+let rec = null; // 編集中の状態 { record, hobbyId, mood, photoBlob, photoPath, removedPhoto }
+
+function renderStamps(container, initial, onChange) {
+  let value = initial ?? null;
+  const mark = () => $$('button', container).forEach(b => b.classList.toggle('on', Number(b.dataset.v) === value));
+  container.replaceChildren(...MOODS.map(([v, e]) => h('button', { type: 'button', 'data-v': v, onclick: () => { value = value === v ? null : v; mark(); onChange?.(value); } }, e)));
+  mark();
+  return () => value;
+}
+
+function openRecord({ record = null, hobby_id = null } = {}) {
+  const hobbies = activeHobbies();
+  if (!hobbies.length) { openHobbies(); return; }
+  rec = {
+    record,
+    hobbyId: record?.hobby_id || hobby_id || (state.route.name === 'hobby' ? state.route.id : ls.get('ts.lastHobby', hobbies[0].id)),
+    photoBlob: null, photoPath: record?.photo || null, removedPhoto: null,
+  };
+  if (!hobbyById(rec.hobbyId)) rec.hobbyId = hobbies[0].id;
+  $('#record-title').textContent = record ? '記録を直す' : '記録する';
+  recordForm.day.value = record?.day || todayStr();
+  recordForm.minutes.value = record?.minutes ?? '';
+  recordForm.note.value = record?.note || '';
+  $('#record-msg').textContent = '';
+  $('#record-del').hidden = !record;
+  rec.getMood = renderStamps($('#record-moods'), record?.mood);
+  $('#minute-quick').replaceChildren(...[15, 30, 45, 60, 90].map(m => h('button', { type: 'button', onclick: () => { recordForm.minutes.value = m; } }, `${m}`)));
+  renderRecordHobbies();
+  renderRecordGoals();
+  showPhotoPreview();
+  openDialog(recordDlg);
+}
+
+function renderRecordHobbies() {
+  const list = state.hobbies.filter(x => !x.archived || x.id === rec.hobbyId);
+  $('#record-hobbies').replaceChildren(...list.map(hb => h('button', {
+    type: 'button', class: hb.id === rec.hobbyId ? 'on' : null, style: `--c:${hb.color}`,
+    onclick: () => { rec.hobbyId = hb.id; renderRecordHobbies(); renderRecordGoals(); },
+  }, `${hb.icon} ${hb.name}`)));
+}
+
+// その趣味の積み上げ・到達の目標ごとに、量や測定値の入力欄を出す
+function renderRecordGoals() {
+  const amounts = rec.record?.hobby_id === rec.hobbyId ? rec.record.amounts || {} : {};
+  const recs = recsOf(rec.hobbyId).filter(r => r.id !== rec.record?.id);
+  const goals = goalsOf(rec.hobbyId).filter(g => (g.kind === 'total' || g.kind === 'reach') && (g.status === 'active' || amounts[g.id] != null));
+  $('#record-goals').replaceChildren(...goals.map(g => {
+    let hint;
+    if (g.kind === 'total' && g.input_mode !== 'total') {
+      const p = goalProgress(g, recs, todayStr());
+      hint = `やった分を入力・いま ${fmtNum(p.value)}/${fmtNum(p.target)}${g.unit || ''}`;
+    } else if (g.kind === 'total') {
+      hint = `今の合計を入力・前回 ${fmtNum(goalProgress(g, recs, todayStr()).value)}${g.unit || ''}`;
+    } else {
+      const s = reachStats(g, recs);
+      hint = `測った値を入力${s.latest != null ? `・前回 ${fmtNum(s.latest)}${g.unit || ''}` : ''}${s.best ? `・ベスト ${fmtNum(s.best.value)}` : ''}`;
+    }
+    return h('div', { class: 'rg' },
+      h('span', { class: 't' }, `${GOAL_KINDS[g.kind].icon} ${g.title}`),
+      h('span', { class: 'in' }, h('input', { type: 'number', step: 'any', inputmode: 'decimal', class: 'num', 'data-goal': g.id, value: amounts[g.id] ?? '' }), g.unit || ''),
+      h('span', { class: 'hint' }, hint));
+  }));
+}
+
+function showPhotoPreview() {
+  const img = $('#photo-preview');
+  const has = rec.photoBlob || rec.photoPath;
+  img.hidden = !has;
+  $('#photo-remove').hidden = !has;
+  if (rec.photoBlob) img.src = URL.createObjectURL(rec.photoBlob);
+  else if (rec.photoPath) { img.removeAttribute('src'); img.dataset.photo = rec.photoPath; hydratePhotos(img.parentNode); }
+}
+
+$('#photo-input').addEventListener('change', async ev => {
+  const file = ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  try {
+    const blob = await compressImage(file);
+    if (rec.photoPath) rec.removedPhoto = rec.photoPath;
+    rec.photoPath = null;
+    rec.photoBlob = blob;
+    showPhotoPreview();
+    $('#record-msg').textContent = '';
+    toast(`写真を${Math.round(blob.size / 1024)}KBに縮めました`);
+  } catch (e) {
+    $('#record-msg').textContent = e.message;
+  }
+});
+$('#photo-remove').addEventListener('click', () => {
+  if (rec.photoPath) rec.removedPhoto = rec.photoPath;
+  rec.photoPath = null;
+  rec.photoBlob = null;
+  delete $('#photo-preview').dataset.photo;
+  showPhotoPreview();
+});
+
+recordForm.addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const msg = $('#record-msg');
+  const amounts = {};
+  for (const i of $$('[data-goal]', recordForm)) if (i.value !== '') amounts[i.dataset.goal] = Number(i.value);
+  const minutes = recordForm.minutes.value === '' ? null : Math.round(Number(recordForm.minutes.value));
+  const row = {
+    id: rec.record?.id, hobby_id: rec.hobbyId, day: recordForm.day.value, minutes, amounts,
+    mood: rec.getMood(), note: recordForm.note.value.trim() || null, photo: rec.photoPath,
+  };
+  if (!row.day) { msg.textContent = '日付を入れてください'; return; }
+  if (minutes == null && !Object.keys(amounts).length && !row.mood && !row.note && !rec.photoBlob && !row.photo) {
+    msg.textContent = '何かひとつ入れてください（時間・量・気分・ひとこと・写真のどれか）';
+    return;
+  }
+  const before = snapshot(rec.hobbyId, row.day);
+  try {
+    if (rec.photoBlob) row.photo = await store.uploadPhoto(rec.photoBlob);
+    const saved = await store.records.save(row);
+    if (rec.removedPhoto) await store.deletePhoto(rec.removedPhoto).catch(() => {});
+    state.records = state.records.filter(r => r.id !== saved.id).concat(saved);
+    if (rec.photoBlob) state.photoUrls.set(saved.photo, { url: URL.createObjectURL(rec.photoBlob), at: Date.now() });
+    ls.set('ts.lastHobby', rec.hobbyId);
+    recordDlg.close();
+    await afterRecord(saved, before);
+    render();
+  } catch (e) {
+    msg.textContent = e.message;
+  }
+});
+
+$('#record-del').addEventListener('click', async () => {
+  const r = rec.record;
+  if (!confirm(`${dayLabel(r.day)} の記録を削除しますか？`)) return;
+  try {
+    await store.records.remove(r.id);
+    if (r.photo) await store.deletePhoto(r.photo).catch(() => {});
+    state.records = state.records.filter(x => x.id !== r.id);
+    recordDlg.close();
+    render();
+    toast('削除しました');
+  } catch (e) {
+    $('#record-msg').textContent = e.message;
+  }
+});
+
+// ---------- 達成の判定とお祝い ----------
+// 記録の前の状態（バッジ・その日の習慣の達成）を覚えておく
+function snapshot(hobbyId, day) {
+  const recs = recsOf(hobbyId);
+  return {
+    badges: new Set(hobbyBadges(recs, habitGoalsOf(hobbyId), todayStr()).map(b => b.key)),
+    habits: new Map(habitGoalsOf(hobbyId).map(g => [g.id, habitStats(g, recs, day).met])),
+  };
+}
+
+async function afterRecord(r, before) {
+  const recs = recsOf(r.hobby_id);
+  const others = recs.filter(x => x.id !== r.id);
+  const msgs = [];
+  for (const g of goalsOf(r.hobby_id).filter(g => g.status === 'active' && (g.kind === 'total' || g.kind === 'reach'))) {
+    if (r.amounts?.[g.id] == null) continue;
+    if (isReached(g, recs)) {
+      await setGoalStatus(g, 'done', r.day, false);
+      msgs.push(`🎉「${g.title}」達成！`);
+    } else if (g.kind === 'reach') {
+      const prev = reachStats(g, others).best;
+      const v = Number(r.amounts[g.id]);
+      if (prev && isBetter(g, v, prev.value)) {
+        await addEvent({ hobby_id: g.hobby_id, goal_id: g.id, kind: 'best', title: `${g.title} 自己ベスト ${fmtNum(v)}${g.unit || ''}`, day: r.day });
+        msgs.push(`🏅 自己ベスト更新！${fmtNum(v)}${g.unit || ''}`);
+      }
+    }
+  }
+  for (const g of habitGoalsOf(r.hobby_id)) {
+    const s = habitStats(g, recs, r.day);
+    if (s.met && !before.habits.get(g.id)) msgs.push(`✓「${g.title}」${g.period === 'week' ? '今週' : '今日'}のぶん達成${s.streak > 1 ? `（🔥${s.streak}${g.period === 'week' ? '週' : '日'}連続）` : ''}`);
+  }
+  for (const b of hobbyBadges(recs, habitGoalsOf(r.hobby_id), todayStr())) {
+    if (!before.badges.has(b.key)) msgs.push(`${b.icon} バッジ「${b.label}」`);
+  }
+  if (msgs.length) celebrate(msgs, hobbyById(r.hobby_id)?.color);
+}
+
+async function addEvent(e) {
+  const saved = await store.events.save({ goal_id: null, detail: null, reason: null, day: todayStr(), ...e });
+  state.events.push(saved);
+  return saved;
+}
+
+const STATUS_EVENTS = { done: ['goal_done', 'を達成'], dropped: ['goal_dropped', 'をやめた'], active: ['goal_reopened', 'を再開'] };
+
+async function setGoalStatus(g, status, day = todayStr(), redraw = true) {
+  const saved = await store.goals.save({ ...g, status, done_at: status === 'done' ? day : null });
+  Object.assign(g, saved);
+  const [kind, verb] = STATUS_EVENTS[status];
+  await addEvent({ hobby_id: g.hobby_id, goal_id: g.id, kind, title: `「${g.title}」${verb}`, day });
+  if (redraw) {
+    if (status === 'done') celebrate([`🎉「${g.title}」達成！`], hobbyById(g.hobby_id)?.color);
+    render();
+  }
+}
+
+function celebrate(msgs, color) {
+  toast(msgs.join('\n'), 4500);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const cv = $('#confetti');
+  cv.hidden = false;
+  const dpr = devicePixelRatio || 1;
+  cv.width = innerWidth * dpr;
+  cv.height = innerHeight * dpr;
+  const g = cv.getContext('2d');
+  g.scale(dpr, dpr);
+  const colors = [color || '#2da44e', '#ffd33d', '#4f7cff', '#e5534b', '#d97bd0'];
+  const ps = Array.from({ length: 120 }, () => ({
+    x: innerWidth / 2 + (Math.random() - 0.5) * innerWidth * 0.4, y: innerHeight * 0.35,
+    vx: (Math.random() - 0.5) * 9, vy: -Math.random() * 9 - 3, r: Math.random() * 6 + 3,
+    c: colors[Math.floor(Math.random() * colors.length)], a: Math.random() * Math.PI,
+  }));
+  const t0 = performance.now();
+  (function frame(t) {
+    g.clearRect(0, 0, innerWidth, innerHeight);
+    for (const p of ps) {
+      p.vy += 0.25; p.x += p.vx; p.y += p.vy; p.a += 0.2;
+      g.save(); g.translate(p.x, p.y); g.rotate(p.a); g.fillStyle = p.c; g.fillRect(-p.r / 2, -p.r / 4, p.r, p.r / 2); g.restore();
+    }
+    if (t - t0 < 1800) requestAnimationFrame(frame); else { g.clearRect(0, 0, innerWidth, innerHeight); cv.hidden = true; }
+  })(t0);
+}
+
+// ---------- 目標ダイアログ ----------
+const goalDlg = $('#goal-dlg');
+const goalForm = $('#goal-form');
+let goalEdit = null; // { goal, hobbyId, kind }
+
+const KIND_HINTS = {
+  habit: '続けること（例：毎日30分、週3日）。連続日数・今週の達成が出ます',
+  total: '期限までに数を積み上げる（例：単語2000個、12冊）。ペース予測が出ます',
+  reach: '測った値をそこまで持っていく（例：体重70kg、TOEIC800点）。推移と自己ベストが出ます',
+  check: 'やったら達成（例：問題集1周、試験合格）',
+};
+
+function openGoal(goal, { hobby_id = null, parent_id = null } = {}) {
+  const hobbyId = goal?.hobby_id || hobby_id;
+  goalEdit = { goal, hobbyId, kind: goal?.kind || 'habit' };
+  const hb = hobbyById(hobbyId);
+  $('#goal-title-h').textContent = `${hb.icon} ${hb.name}：${goal ? '目標を編集' : '目標を追加'}`;
+  const f = goalForm;
+  // 大目標に選べるのは、同じ趣味の進行中の一番上の目標（自分と、子を持つ目標は1段まで）
+  const hasKids = goal && state.goals.some(k => k.parent_id === goal.id);
+  const tops = goalsOf(hobbyId).filter(g => !g.parent_id && g.id !== goal?.id && (g.status === 'active' || g.id === goal?.parent_id));
+  f.parent_id.replaceChildren(h('option', { value: '' }, 'なし（これが大目標）'), ...tops.map(g => h('option', { value: g.id }, g.title)));
+  f.parent_id.value = goal ? goal.parent_id || '' : parent_id || '';
+  f.parent_id.disabled = !!hasKids;
+  f.elements.title.value = goal?.title || '';
+  f.period.value = goal?.period || 'day';
+  f.metric.value = goal?.metric || 'minutes';
+  f.habit_target.value = goal?.kind === 'habit' ? goal.target : 30;
+  f.total_target.value = goal?.kind === 'total' ? goal.target : '';
+  f.total_unit.value = goal?.kind === 'total' ? goal.unit || '' : '';
+  f.input_mode.value = goal?.input_mode || 'add';
+  f.start_value.value = goal?.start_value ?? '';
+  f.reach_target.value = goal?.kind === 'reach' ? goal.target : '';
+  f.reach_unit.value = goal?.kind === 'reach' ? goal.unit || '' : '';
+  f.direction.value = goal?.direction || 'up';
+  f.start_date.value = goal?.start_date || todayStr();
+  f.due_date.value = goal?.due_date || '';
+  f.reason.value = '';
+  $('#reason-field').hidden = !goal;
+  $('#goal-del').hidden = !goal;
+  $('#goal-msg').textContent = '';
+  renderGoalStatus();
+  setKind(goalEdit.kind);
+  openDialog(goalDlg);
+}
+
+function setKind(kind) {
+  goalEdit.kind = kind;
+  $$('#goal-kinds button').forEach(b => b.classList.toggle('on', b.dataset.kind === kind));
+  $$('.kind-fields', goalForm).forEach(d => d.classList.toggle('on', d.dataset.for === kind));
+  $('#kind-hint').textContent = KIND_HINTS[kind];
+  $('#due-field').hidden = kind === 'habit';
+  updateHabitUnit();
+}
+$$('#goal-kinds button').forEach(b => { b.onclick = () => setKind(b.dataset.kind); });
+const updateHabitUnit = () => { $('#habit-unit').textContent = goalForm.metric.value === 'days' ? '日' : '分'; };
+goalForm.metric.addEventListener('change', updateHabitUnit);
+
+function renderGoalStatus() {
+  const g = goalEdit.goal;
+  const row = $('#goal-status-row');
+  if (!g) { row.replaceChildren(); return; }
+  const act = (label, status, cls) => h('button', { type: 'button', class: cls, onclick: async () => { goalDlg.close(); await setGoalStatus(g, status); } }, label);
+  row.replaceChildren(
+    h('span', { class: 'hint' }, `状態：${{ active: '進行中', done: `達成（${g.done_at ? shortDay(g.done_at) : ''}）`, dropped: 'やめた' }[g.status]}`),
+    g.status === 'active' ? [act('🎉 達成にする', 'done'), act('やめる', 'dropped')]
+      : g.status === 'done' ? act('進行中に戻す', 'active') : act('再開する', 'active'));
+}
+
+// 変更点を「目標 5000回 → 3000回」のような文にする
+function describeChanges(a, b) {
+  const unitOf = g => g.unit || (g.kind === 'habit' ? (g.metric === 'days' ? '日' : '分') : '');
+  const fmt = (k, g) => {
+    const v = g[k];
+    if (v == null || v === '') return 'なし';
+    if (k === 'due_date' || k === 'start_date') return shortDay(v);
+    if (k === 'target' || k === 'start_value') return `${fmtNum(Number(v))}${unitOf(g)}`;
+    if (k === 'period') return v === 'week' ? '毎週' : '毎日';
+    if (k === 'metric') return v === 'days' ? '日数' : '時間';
+    if (k === 'direction') return v === 'down' ? '下げる' : '上げる';
+    if (k === 'input_mode') return v === 'total' ? '今の合計' : '足していく';
+    if (k === 'kind') return GOAL_KINDS[v].label;
+    if (k === 'parent_id') return state.goals.find(x => x.id === v)?.title || 'なし';
+    return String(v);
+  };
+  const LABELS = { title: '名前', kind: '種類', target: '目標', unit: '単位', period: '頻度', metric: '数え方', input_mode: '入れ方', direction: '方向', start_value: 'はじめ', start_date: '開始日', due_date: '期限', parent_id: '大目標' };
+  return Object.keys(LABELS).filter(k => String(a[k] ?? '') !== String(b[k] ?? '') && !(k === 'unit' && a.kind !== b.kind))
+    .map(k => `${LABELS[k]} ${fmt(k, a)} → ${fmt(k, b)}`).join(' / ');
+}
+
+goalForm.addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const f = goalForm;
+  const msg = $('#goal-msg');
+  const kind = goalEdit.kind;
+  const num = v => (v === '' ? null : Number(v));
+  const row = {
+    id: goalEdit.goal?.id, hobby_id: goalEdit.hobbyId, parent_id: f.parent_id.value || null,
+    title: f.elements.title.value.trim(), kind, period: null, metric: null, target: null, unit: null,
+    input_mode: null, direction: null, start_value: null,
+    start_date: f.start_date.value, due_date: kind === 'habit' ? null : f.due_date.value || null,
+    status: goalEdit.goal?.status || 'active', done_at: goalEdit.goal?.done_at || null,
+    sort_order: goalEdit.goal?.sort_order ?? state.goals.length,
+  };
+  if (kind === 'habit') Object.assign(row, { period: f.period.value, metric: f.metric.value, target: num(f.habit_target.value) });
+  if (kind === 'total') Object.assign(row, { target: num(f.total_target.value), unit: f.total_unit.value.trim() || null, input_mode: f.input_mode.value });
+  if (kind === 'reach') Object.assign(row, { target: num(f.reach_target.value), unit: f.reach_unit.value.trim() || null, direction: f.direction.value, start_value: num(f.start_value.value) });
+  if (!row.title) { msg.textContent = '目標の名前を入れてください'; return; }
+  if (kind !== 'check' && !(row.target > 0 || (kind === 'reach' && row.target != null))) { msg.textContent = '目標の数値を入れてください'; return; }
+  if (!row.start_date) { msg.textContent = '開始日を入れてください'; return; }
+  try {
+    const prev = goalEdit.goal ? { ...goalEdit.goal } : null;
+    const saved = await store.goals.save(row);
+    if (prev) Object.assign(goalEdit.goal, saved); else state.goals.push(saved);
+    const g = prev ? goalEdit.goal : saved;
+    if (!prev) {
+      await addEvent({ hobby_id: g.hobby_id, goal_id: g.id, kind: 'goal_created', title: `目標「${g.title}」を立てた`, day: g.start_date > todayStr() ? todayStr() : g.start_date });
+    } else {
+      const detail = describeChanges(prev, g);
+      if (detail) await addEvent({ hobby_id: g.hobby_id, goal_id: g.id, kind: 'goal_changed', title: `目標「${g.title}」を変更`, detail, reason: f.reason.value.trim() || null });
+    }
+    goalDlg.close();
+    // 目標を下げた結果すでに届いていれば、その場で達成にする
+    if (g.status === 'active' && isReached(g, recsOf(g.hobby_id))) await setGoalStatus(g, 'done');
+    else render();
+  } catch (e) {
+    msg.textContent = e.message;
+  }
+});
+
+$('#goal-del').addEventListener('click', async () => {
+  const g = goalEdit.goal;
+  if (!confirm(`目標「${g.title}」を削除しますか？\n記録そのものは残りますが、この目標の進み具合は表示されなくなります。\n（やめただけなら「やめる」にすると年表に残ります）`)) return;
+  try {
+    await store.goals.remove(g.id);
+    state.goals = state.goals.filter(x => x.id !== g.id);
+    state.goals.forEach(x => { if (x.parent_id === g.id) x.parent_id = null; });
+    goalDlg.close();
+    render();
+  } catch (e) {
+    $('#goal-msg').textContent = e.message;
+  }
+});
+
+// ---------- 趣味の管理 ----------
+const hobbyDlg = $('#hobby-dlg');
+
+function openHobbies() {
+  renderHobbyList();
+  openDialog(hobbyDlg);
+}
+
+function renderHobbyList() {
+  const list = state.hobbies;
+  $('#hobby-list').replaceChildren(...list.map((hb, i) => {
+    const update = patch => guardHobby(async () => Object.assign(hb, await store.hobbies.save({ ...hb, ...patch })));
+    return h('li', { class: hb.archived ? 'archived' : null },
+      h('input', { type: 'text', class: 'emoji-in', maxlength: 4, value: hb.icon, onchange: ev => update({ icon: ev.target.value.trim() || '⭐' }) }),
+      h('input', { type: 'text', maxlength: 20, value: hb.name, onchange: ev => { const v = ev.target.value.trim(); if (v) update({ name: v }); else ev.target.value = hb.name; } }),
+      h('input', { type: 'color', value: hb.color, onchange: ev => update({ color: ev.target.value }) }),
+      h('button', { type: 'button', disabled: i === 0, title: '上へ', onclick: () => swapHobby(i, i - 1) }, '↑'),
+      h('button', { type: 'button', disabled: i === list.length - 1, title: '下へ', onclick: () => swapHobby(i, i + 1) }, '↓'),
+      h('label', null, h('input', { type: 'checkbox', checked: !hb.archived, onchange: ev => update({ archived: !ev.target.checked }) }), '表示'),
+      h('button', { type: 'button', class: 'danger', onclick: () => deleteHobby(hb) }, '削除'));
+  }));
+}
+
+async function guardHobby(fn) {
+  try { await fn(); } catch (e) { toast(e.message); }
+  renderHobbyList();
+  render();
+}
+
+async function swapHobby(i, j) {
+  const list = state.hobbies;
+  [list[i], list[j]] = [list[j], list[i]];
+  await guardHobby(async () => {
+    for (const [k, hb] of list.entries()) if (hb.sort_order !== k) { hb.sort_order = k; await store.hobbies.save(hb); }
+  });
+}
+
+async function deleteHobby(hb) {
+  const n = recsOf(hb.id).length;
+  if (!confirm(`「${hb.name}」を削除しますか？\n記録${n}件・目標・年表もすべて消え、元に戻せません。\n（しばらくやらないだけなら「表示」を外すのがおすすめです）`)) return;
+  await guardHobby(async () => {
+    for (const r of recsOf(hb.id)) if (r.photo) await store.deletePhoto(r.photo).catch(() => {});
+    await store.hobbies.remove(hb.id);
+    state.hobbies = state.hobbies.filter(x => x.id !== hb.id);
+    for (const k of ['goals', 'records', 'events']) state[k] = state[k].filter(x => x.hobby_id !== hb.id);
+    if (state.route.name === 'hobby' && state.route.id === hb.id) location.hash = '#/';
+  });
+}
+
+$('#hobby-add').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const f = ev.target;
+  const name = f.elements.hname.value.trim();
+  if (!name) return;
+  await guardHobby(async () => {
+    const max = Math.max(-1, ...state.hobbies.map(x => x.sort_order));
+    state.hobbies.push(await store.hobbies.save({ name, icon: f.elements.icon.value.trim() || '⭐', color: f.color.value, sort_order: max + 1, archived: false }));
+    f.elements.hname.value = '';
+  });
+});
+
+// ---------- 共通 ----------
+// スマホでは開いた直後に入力欄へフォーカスが当たると、ピッカーやキーボードが勝手に出るので外す
+function openDialog(d) {
+  d.showModal();
+  if (!hasMouse && document.activeElement?.matches('input, select, textarea')) document.activeElement.blur();
+}
+
+let toastTimer;
+function toast(text, ms = 2500) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.style.whiteSpace = 'pre-line';
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+function bindStatic() {
+  $('#add-record').onclick = () => openRecord();
+  $('#add-record-b').onclick = () => openRecord();
+  $('#bottom-hobbies').onclick = openHobbies;
+  const menu = $('#menu');
+  $('#menu-btn').onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; };
+  document.addEventListener('click', () => { menu.hidden = true; });
+  menu.addEventListener('click', async e => {
+    const act = e.target.dataset.act;
+    if (act === 'hobbies') openHobbies();
+    if (act === 'logout') await store.signOut();
+    if (act === 'seed' && confirm('デモのデータを消して、テストデータを入れ直しますか？')) {
+      await loadSeed();
+      await loadAll();
+      render(true);
+    }
+  });
+  // デモで開いているときは timeboxing もデモで開く
+  if (location.search.includes('demo')) $('[data-act=timeboxing]').href += '?demo';
+
+  $$('[data-close]').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
+  $$('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
+
+  // 別の端末で入れた記録を、画面に戻ってきたときに反映する
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState === 'visible' && !$('#app').hidden && !$('dialog[open]')) {
+      await loadAll();
+      render();
+    }
+  });
+
+  const lf = $('#login-form');
+  lf.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    $('#login-msg').textContent = '';
+    try {
+      await store.signIn(lf.email.value, lf.password.value);
+      await startApp();
+    } catch (e) { $('#login-msg').textContent = e.message; }
+  });
+}

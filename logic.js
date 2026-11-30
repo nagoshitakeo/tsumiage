@@ -1,0 +1,244 @@
+// 計算まわり（画面やデータ保存には触れない純粋な関数だけ）
+
+// ---------- 日付 ----------
+export const pad = n => String(n).padStart(2, '0');
+export const fmtDay = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const parseDay = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+export const addDays = (s, n) => { const d = parseDay(s); d.setDate(d.getDate() + n); return fmtDay(d); };
+export const diffDays = (a, b) => Math.round((parseDay(b) - parseDay(a)) / 86400000); // b - a
+export const todayStr = () => fmtDay(new Date());
+export const WD = ['日', '月', '火', '水', '木', '金', '土'];
+export const dayLabel = s => { const d = parseDay(s); return `${d.getMonth() + 1}/${d.getDate()}(${WD[d.getDay()]})`; };
+export const shortDay = s => { const d = parseDay(s); return `${d.getMonth() + 1}/${d.getDate()}`; };
+// 週は月曜はじまり
+export const weekStartOf = day => addDays(day, -((parseDay(day).getDay() + 6) % 7));
+export const monthStartOf = day => day.slice(0, 8) + '01';
+export const monthEndOf = day => { const d = parseDay(day); return fmtDay(new Date(d.getFullYear(), d.getMonth() + 1, 0)); };
+
+export const fmtMinutes = m => {
+  if (!m) return '0分';
+  const h = Math.floor(m / 60), mm = Math.round(m % 60);
+  return h ? (mm ? `${h}時間${mm}分` : `${h}時間`) : `${mm}分`;
+};
+export const fmtNum = v => (v == null || Number.isNaN(v) ? '-' : Number.isInteger(v) ? String(v) : String(Math.round(v * 10) / 10));
+
+// 気分スタンプ（timeboxing と同じ並び）
+export const MOODS = [[5, '😆'], [4, '🙂'], [3, '😐'], [2, '😟'], [1, '😣']];
+export const moodEmoji = v => MOODS.find(([m]) => m === v)?.[1] ?? '';
+
+// ---------- 目標の種類 ----------
+export const GOAL_KINDS = {
+  habit: { label: '習慣', icon: '↻' },
+  total: { label: '積み上げ', icon: '▲' },
+  reach: { label: '到達', icon: '◎' },
+  check: { label: 'チェック', icon: '✓' },
+};
+
+// 習慣の1期間の区切り（日単位なら日付、週単位なら週の月曜）
+const periodKey = (goal, day) => (goal.period === 'week' ? weekStartOf(day) : day);
+const periodStep = goal => (goal.period === 'week' ? 7 : 1);
+
+export const STREAK_BADGES = [3, 7, 14, 30, 60, 100, 200, 365];
+
+// 習慣の状況：今期間の値、連続数、最長、今週の達成日数、連続バッジの到達日
+export function habitStats(goal, recs, today) {
+  const map = new Map();
+  for (const r of recs) {
+    if (r.day < goal.start_date || r.day > today) continue;
+    const k = periodKey(goal, r.day);
+    const e = map.get(k) || { minutes: 0, days: new Set() };
+    e.minutes += r.minutes || 0;
+    e.days.add(r.day);
+    map.set(k, e);
+  }
+  const val = k => { const e = map.get(k); return !e ? 0 : goal.metric === 'days' ? e.days.size : e.minutes; };
+  const met = k => val(k) >= goal.target;
+  const step = periodStep(goal);
+  const first = periodKey(goal, goal.start_date);
+  const cur = periodKey(goal, today);
+
+  // 今の連続：今期間がまだ未達でも、前の期間まで続いていれば途切れていない扱い
+  let streak = 0;
+  let k = met(cur) ? cur : addDays(cur, -step);
+  while (k >= first && met(k)) { streak++; k = addDays(k, -step); }
+
+  // 最長記録と、連続バッジの到達日
+  let best = 0, run = 0;
+  const streakBadges = [];
+  for (let p = first; p <= cur; p = addDays(p, step)) {
+    if (met(p)) {
+      run++;
+      if (run > best) {
+        best = run;
+        if (STREAK_BADGES.includes(run)) streakBadges.push({ n: run, day: goal.period === 'week' ? addDays(p, 6) : p });
+      }
+    } else if (p !== cur) run = 0;
+  }
+
+  // 毎日の習慣なら「今週 何日/何日」
+  let weekMet = 0, weekDays = 0;
+  if (goal.period !== 'week') {
+    for (let d = weekStartOf(today); d <= today; d = addDays(d, 1)) {
+      if (d < goal.start_date) continue;
+      weekDays++;
+      if (met(d)) weekMet++;
+    }
+  }
+  return { value: val(cur), target: goal.target, met: met(cur), streak, best, weekMet, weekDays, streakBadges, unitLabel: goal.metric === 'days' ? '日' : '分' };
+}
+
+// 記録のうち、その目標の量・測定値が入っているもの（日付順）
+export const goalPoints = (goal, recs) => recs
+  .filter(r => r.amounts && r.amounts[goal.id] != null && r.amounts[goal.id] !== '')
+  .map(r => ({ day: r.day, value: Number(r.amounts[goal.id]), at: r.created_at || '' }))
+  .sort((a, b) => a.day.localeCompare(b.day) || a.at.localeCompare(b.at));
+
+// 積み上げの今の値（足していく／今の合計を入れる）
+export function totalValue(goal, recs) {
+  const pts = goalPoints(goal, recs);
+  if (goal.input_mode === 'total') return pts.length ? pts[pts.length - 1].value : 0;
+  return pts.reduce((s, p) => s + p.value, 0);
+}
+
+export const isBetter = (goal, a, b) => (goal.direction === 'down' ? a < b : a > b);
+
+// 到達目標の状況：最新値・自己ベスト・推移
+export function reachStats(goal, recs) {
+  const pts = goalPoints(goal, recs);
+  let best = null;
+  for (const p of pts) if (best == null || isBetter(goal, p.value, best.value)) best = p;
+  return { points: pts, latest: pts.length ? pts[pts.length - 1].value : null, best };
+}
+
+// 目標の進み具合をひとまとめに（画面表示用）
+export function goalProgress(goal, recs, today) {
+  if (goal.kind === 'habit') {
+    const s = habitStats(goal, recs, today);
+    return { ...s, pct: Math.min(1, s.value / (goal.target || 1)) };
+  }
+  if (goal.kind === 'check') return { pct: goal.status === 'done' ? 1 : 0, reached: goal.status === 'done' };
+  if (goal.kind === 'total') {
+    const value = totalValue(goal, recs);
+    const target = Number(goal.target) || 0;
+    const res = { value, target, pct: target ? Math.min(1, value / target) : 0, reached: target > 0 && value >= target };
+    if (goal.due_date && !res.reached && goal.status === 'active') Object.assign(res, pace(goal, value, target, today));
+    return res;
+  }
+  // reach
+  const s = reachStats(goal, recs);
+  const target = Number(goal.target);
+  const base = goal.start_value != null ? Number(goal.start_value) : s.points[0]?.value ?? null;
+  const cur = s.latest;
+  let pct = 0;
+  if (cur != null && base != null && target !== base) pct = Math.max(0, Math.min(1, (cur - base) / (target - base)));
+  const reached = cur != null && (goal.direction === 'down' ? cur <= target : cur >= target);
+  if (reached) pct = 1;
+  const res = { ...s, value: cur, target, base, pct, reached };
+  if (goal.due_date) res.daysLeft = diffDays(today, goal.due_date);
+  return res;
+}
+
+// 期限つき積み上げのペース：このままだといつ達成か、1日あとどれだけ必要か
+export function pace(goal, value, target, today) {
+  const elapsed = Math.max(1, diffDays(goal.start_date, today) + 1);
+  const rate = value / elapsed;
+  const remaining = Math.max(0, target - value);
+  const daysLeft = diffDays(today, goal.due_date);
+  const needPerDay = daysLeft > 0 ? remaining / daysLeft : remaining;
+  const predicted = rate > 0 ? addDays(today, Math.ceil(remaining / rate)) : null;
+  return { daysLeft, needPerDay, predicted, onTrack: predicted != null && predicted <= goal.due_date, rate };
+}
+
+// 目標が達成状態か（自動判定する積み上げ・到達のみ）
+export function isReached(goal, recs) {
+  if (goal.kind === 'total') return goalProgress(goal, recs, '9999-12-31').reached;
+  if (goal.kind === 'reach') return reachStats(goal, recs).latest != null && goalProgress(goal, recs, '9999-12-31').reached;
+  return false;
+}
+
+// ---------- バッジ ----------
+export const HOUR_BADGES = [1, 5, 10, 25, 50, 100, 200, 500, 1000];
+export const DAY_BADGES = [5, 10, 30, 50, 100, 200, 365, 500, 1000];
+
+// 趣味ごとのバッジ（到達した日つき）：累計時間・記録した日数・習慣の連続
+export function hobbyBadges(recs, habitGoals, today) {
+  const out = [];
+  const sorted = [...recs].sort((a, b) => a.day.localeCompare(b.day));
+  let minutes = 0, hi = 0;
+  const days = new Set();
+  let di = 0;
+  for (const r of sorted) {
+    minutes += r.minutes || 0;
+    while (hi < HOUR_BADGES.length && minutes >= HOUR_BADGES[hi] * 60) {
+      out.push({ key: `h${HOUR_BADGES[hi]}`, icon: '⏱', label: `累計${HOUR_BADGES[hi]}時間`, day: r.day });
+      hi++;
+    }
+    days.add(r.day);
+    while (di < DAY_BADGES.length && days.size >= DAY_BADGES[di]) {
+      out.push({ key: `d${DAY_BADGES[di]}`, icon: '📅', label: `${DAY_BADGES[di]}日記録`, day: r.day });
+      di++;
+    }
+  }
+  for (const g of habitGoals) {
+    const unit = g.period === 'week' ? '週' : '日';
+    for (const b of habitStats(g, recs, today).streakBadges) {
+      out.push({ key: `s${g.id}-${b.n}`, icon: '🔥', label: `${b.n}${unit}連続（${g.title}）`, day: b.day });
+    }
+  }
+  return out.sort((a, b) => a.day.localeCompare(b.day));
+}
+
+// 次に届きそうなバッジ（あとどれだけか）
+export function nextBadge(recs) {
+  const minutes = recs.reduce((s, r) => s + (r.minutes || 0), 0);
+  const days = new Set(recs.map(r => r.day)).size;
+  const h = HOUR_BADGES.find(n => minutes < n * 60);
+  const d = DAY_BADGES.find(n => days < n);
+  const cands = [];
+  if (h) cands.push({ label: `累計${h}時間`, rest: `あと${fmtMinutes(h * 60 - minutes)}`, ratio: minutes / (h * 60) });
+  if (d) cands.push({ label: `${d}日記録`, rest: `あと${d - days}日`, ratio: days / d });
+  return cands.sort((a, b) => b.ratio - a.ratio)[0] || null;
+}
+
+// ---------- サマリ ----------
+// 期間内の趣味ごとの集計
+export function summarize(hobbies, records, events, from, to) {
+  const inRange = d => d >= from && d <= to;
+  const rows = hobbies.map(h => {
+    const recs = records.filter(r => r.hobby_id === h.id && inRange(r.day));
+    const moods = [0, 0, 0, 0, 0];
+    for (const r of recs) if (r.mood) moods[5 - r.mood]++;
+    const evs = events.filter(e => e.hobby_id === h.id && inRange(e.day));
+    return {
+      hobby: h,
+      minutes: recs.reduce((s, r) => s + (r.minutes || 0), 0),
+      days: new Set(recs.map(r => r.day)).size,
+      count: recs.length,
+      moods,
+      photos: recs.filter(r => r.photo).length,
+      done: evs.filter(e => e.kind === 'goal_done'),
+      bests: evs.filter(e => e.kind === 'best'),
+      notes: recs.filter(r => r.note),
+    };
+  });
+  const all = records.filter(r => inRange(r.day));
+  return {
+    rows,
+    minutes: rows.reduce((s, r) => s + r.minutes, 0),
+    days: new Set(all.map(r => r.day)).size,
+    done: rows.reduce((s, r) => s + r.done.length, 0),
+    bests: rows.reduce((s, r) => s + r.bests.length, 0),
+  };
+}
+
+// 日ごとの合計時間と記録件数（カレンダーの塗りつぶし用。時間なしの記録も「やった日」に数える）
+export function activityByDay(recs) {
+  const m = new Map();
+  for (const r of recs) {
+    const e = m.get(r.day) || { minutes: 0, count: 0 };
+    e.minutes += r.minutes || 0;
+    e.count++;
+    m.set(r.day, e);
+  }
+  return m;
+}

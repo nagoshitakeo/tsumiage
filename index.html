@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>つみあげ</title>
+<meta name="theme-color" content="#2da44e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="つみあげ">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ログイン（timeboxing と同じアカウント） -->
+<section id="login" hidden>
+  <form id="login-form" class="login-card">
+    <h1>つみあげ</h1>
+    <p class="hint">timeboxing と同じアカウントで使えます</p>
+    <label>メールアドレス<input type="email" name="email" autocomplete="username" required></label>
+    <label>パスワード<input type="password" name="password" autocomplete="current-password" minlength="6" required></label>
+    <p class="msg" id="login-msg"></p>
+    <button type="submit" class="primary">ログイン</button>
+  </form>
+</section>
+
+<section id="app" hidden>
+  <header class="bar">
+    <a href="#/" class="brand">つみあげ</a>
+    <nav class="tabs" id="tabs">
+      <a href="#/" data-tab="home">ホーム</a>
+      <a href="#/summary" data-tab="summary">サマリ</a>
+      <a href="#/timeline" data-tab="timeline">年表</a>
+    </nav>
+    <span class="spacer"></span>
+    <button id="add-record" class="primary add-btn">＋ 記録</button>
+    <button id="menu-btn" class="icon" aria-label="メニュー">☰</button>
+    <div id="menu" class="menu" hidden>
+      <button data-act="hobbies">趣味の管理</button>
+      <a href="../timeboxing/" data-act="timeboxing">timeboxing を開く</a>
+      <button data-act="seed" id="seed-item" hidden>テストデータを入れ直す</button>
+      <button data-act="logout" id="logout-item">ログアウト</button>
+    </div>
+  </header>
+  <div id="demo-note" class="demo-note" hidden>デモモード：この端末だけに保存されます</div>
+  <main id="view"></main>
+  <!-- スマホ用の下のタブ -->
+  <nav class="bottom" id="bottom">
+    <a href="#/" data-tab="home"><span>🏠</span>ホーム</a>
+    <a href="#/summary" data-tab="summary"><span>📊</span>サマリ</a>
+    <button type="button" id="add-record-b" class="bottom-add" aria-label="記録する">＋</button>
+    <a href="#/timeline" data-tab="timeline"><span>📜</span>年表</a>
+    <button type="button" id="bottom-hobbies"><span>⚙️</span>趣味</button>
+  </nav>
+  <div id="toast" class="toast" hidden></div>
+  <canvas id="confetti" class="confetti" hidden></canvas>
+</section>
+
+<!-- 記録 -->
+<dialog id="record-dlg" class="tall">
+  <form method="dialog" id="record-form" class="dlg-body" tabindex="-1" autofocus>
+    <h2 id="record-title">記録する</h2>
+    <div class="dlg-scroll">
+      <div class="chips" id="record-hobbies"></div>
+      <label class="field">日付 <input type="date" name="day" required></label>
+      <div class="field">
+        <span>やった時間</span>
+        <div class="row nowrap">
+          <input type="number" name="minutes" min="0" max="1440" inputmode="numeric" placeholder="分" class="num">
+          <span>分</span>
+          <span class="quick" id="minute-quick"></span>
+        </div>
+      </div>
+      <div id="record-goals" class="record-goals"></div>
+      <div class="field">
+        <span>気分</span>
+        <div class="moods" id="record-moods"></div>
+      </div>
+      <label class="field">ひとこと <input type="text" name="note" maxlength="200" placeholder="やってみてどうだった？（任意）" autocomplete="off"></label>
+      <div class="field">
+        <span>写真</span>
+        <div class="photo-pick">
+          <img id="photo-preview" alt="" hidden>
+          <label class="file-btn">📷 写真を選ぶ<input type="file" accept="image/*" id="photo-input" hidden></label>
+          <button type="button" id="photo-remove" class="link" hidden>写真を外す</button>
+        </div>
+        <span class="hint">長い辺1280pxの粗めのJPGに縮めて保存します</span>
+      </div>
+    </div>
+    <p class="msg" id="record-msg"></p>
+    <div class="actions">
+      <button type="button" id="record-del" class="danger">削除</button>
+      <button type="button" data-close>キャンセル</button>
+      <button type="submit" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 目標 -->
+<dialog id="goal-dlg" class="tall">
+  <form method="dialog" id="goal-form" class="dlg-body" tabindex="-1" autofocus>
+    <h2 id="goal-title-h">目標</h2>
+    <div class="dlg-scroll">
+      <label class="field">大目標 <select name="parent_id"></select></label>
+      <label class="field">目標 <input type="text" name="title" maxlength="40" required placeholder="例：単語 2000個、毎日30分" autocomplete="off"></label>
+      <div class="field">
+        <span>種類</span>
+        <div class="seg wide" id="goal-kinds">
+          <button type="button" data-kind="habit">↻ 習慣</button>
+          <button type="button" data-kind="total">▲ 積み上げ</button>
+          <button type="button" data-kind="reach">◎ 到達</button>
+          <button type="button" data-kind="check">✓ チェック</button>
+        </div>
+        <span class="hint" id="kind-hint"></span>
+      </div>
+
+      <div class="kind-fields" data-for="habit">
+        <div class="row">
+          <select name="period"><option value="day">毎日</option><option value="week">毎週</option></select>
+          <select name="metric"><option value="minutes">時間（分）</option><option value="days">日数</option></select>
+          <input type="number" name="habit_target" min="1" step="1" class="num" inputmode="numeric">
+          <span id="habit-unit">分</span>
+        </div>
+      </div>
+      <div class="kind-fields" data-for="total">
+        <div class="row">
+          <span>目標</span><input type="number" name="total_target" min="0" step="any" class="num" inputmode="decimal">
+          <input type="text" name="total_unit" maxlength="10" placeholder="単位（個・冊…）" class="unit">
+        </div>
+        <div class="row">
+          <label class="radio"><input type="radio" name="input_mode" value="add" checked> やった分を足す</label>
+          <label class="radio"><input type="radio" name="input_mode" value="total"> 今の合計を入れる</label>
+        </div>
+      </div>
+      <div class="kind-fields" data-for="reach">
+        <div class="row">
+          <span>はじめ</span><input type="number" name="start_value" step="any" class="num" inputmode="decimal">
+          <span>→ 目標</span><input type="number" name="reach_target" step="any" class="num" inputmode="decimal">
+          <input type="text" name="reach_unit" maxlength="10" placeholder="単位（kg・点…）" class="unit">
+        </div>
+        <div class="row">
+          <label class="radio"><input type="radio" name="direction" value="up" checked> 上げる</label>
+          <label class="radio"><input type="radio" name="direction" value="down"> 下げる</label>
+        </div>
+      </div>
+
+      <div class="row">
+        <label class="field">開始日 <input type="date" name="start_date" required></label>
+        <label class="field" id="due-field">期限 <input type="date" name="due_date"></label>
+      </div>
+      <label class="field" id="reason-field">変更の理由（任意・年表に残ります）
+        <input type="text" name="reason" maxlength="200" placeholder="例：最初の設定が高すぎた" autocomplete="off">
+      </label>
+      <div class="status-row" id="goal-status-row"></div>
+    </div>
+    <p class="msg" id="goal-msg"></p>
+    <div class="actions">
+      <button type="button" id="goal-del" class="danger">削除</button>
+      <button type="button" data-close>キャンセル</button>
+      <button type="submit" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 趣味の管理 -->
+<dialog id="hobby-dlg">
+  <div class="dlg-body" tabindex="-1" autofocus>
+    <h2>趣味の管理</h2>
+    <ul id="hobby-list" class="hobby-list"></ul>
+    <form id="hobby-add" class="row nowrap">
+      <input type="text" name="icon" maxlength="4" value="⭐" class="emoji-in" aria-label="アイコン">
+      <input type="text" name="hname" maxlength="20" placeholder="新しい趣味" required autocomplete="off">
+      <input type="color" name="color" value="#4f7cff">
+      <button type="submit" class="primary">追加</button>
+    </form>
+    <p class="hint">アイコンは絵文字1つ。「表示」を外すとホームから隠れます（記録は残ります）。</p>
+    <div class="actions"><button type="button" data-close>閉じる</button></div>
+  </div>
+</dialog>
+
+<!-- 写真 -->
+<dialog id="photo-dlg" class="photo-dlg">
+  <div class="dlg-body" tabindex="-1" autofocus>
+    <img id="photo-big" alt="">
+    <p id="photo-cap" class="hint"></p>
+    <div class="actions"><button type="button" data-close>閉じる</button></div>
+  </div>
+</dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
