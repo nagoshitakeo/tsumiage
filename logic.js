@@ -158,6 +158,16 @@ const periodStep = goal => (goal.period === 'week' ? 7 : 1);
 
 export const STREAK_BADGES = [3, 7, 14, 30, 60, 100, 200, 365];
 
+// 時間で数える習慣の、その記録での分数。
+// 目標ごとの欄（amounts[目標id]）に入れていればその値。同じ趣味の時間の習慣のどれにも入れていない記録は「やった時間」で数える
+export function habitMinutes(goal, r) {
+  const a = r.amounts || {};
+  if (a[goal.id] != null) return Number(a[goal.id]) || 0;
+  if ((goal._minuteIds || []).some(id => a[id] != null)) return 0;
+  return r.minutes || 0;
+}
+export const isMinuteHabit = g => g?.kind === 'habit' && (g.metric || 'minutes') === 'minutes';
+
 // 習慣の状況：今期間の値、連続数、最長、今週の達成日数、連続バッジの到達日
 export function habitStats(goal, recs, today) {
   const map = new Map();
@@ -165,7 +175,7 @@ export function habitStats(goal, recs, today) {
     if (r.day < goal.start_date || r.day > today) continue;
     const k = periodKey(goal, r.day);
     const e = map.get(k) || { minutes: 0, amount: 0, days: new Set() };
-    e.minutes += r.minutes || 0;
+    e.minutes += habitMinutes(goal, r);
     e.amount += Number(r.amounts?.[goal.id]) || 0;
     e.days.add(r.day);
     map.set(k, e);
@@ -253,6 +263,8 @@ export function linkSumGoals(goals) {
     g._measureFrom = g.kind === 'reach' && p?.kind === 'reach' && sameUnit(g, p) && (g.direction || 'up') === (p.direction || 'up') ? p.id : null;
     // 減らす・やめる：段階（小目標）を開始日順に、段階からは親を引けるように
     g._quit = g.kind === 'stage' && p?.kind === 'quit' ? p : null;
+    // 同じ趣味の「時間で数える習慣」（ストレッチ朝・夜のように複数あるとき、記録で分けて入れられる）
+    if (isMinuteHabit(g)) g._minuteIds = goals.filter(o => o.hobby_id === g.hobby_id && isMinuteHabit(o)).map(o => o.id);
     if (g.kind === 'quit') g._stages = goals.filter(s => s.parent_id === g.id && s.kind === 'stage').sort((a, b) => a.start_date.localeCompare(b.start_date));
   }
   return goals;

@@ -3,7 +3,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import {
   addDays, diffDays, todayStr, dayLabel, shortDay, weekStartOf, monthStartOf, monthEndOf, parseDay, fmtDay,
   fmtMinutes, fmtNum, fmtYen, MOODS, moodEmoji, GOAL_KINDS, quitDay, habitStats, goalProgress, reachStats, isReached, isBetter,
-  hobbyBadges, nextBadge, badgeCatalog, summarize, insights, fmtRate, linkSumGoals, heatLevels, heatMetrics, metricValue, itemNames,
+  hobbyBadges, nextBadge, badgeCatalog, summarize, insights, fmtRate, linkSumGoals, heatLevels, heatMetrics, metricValue, itemNames, isMinuteHabit,
 } from './logic.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -561,7 +561,7 @@ function recordItem(r, hb) {
     if (!g) return null;
     const adds = (g.kind === 'total' && g.input_mode !== 'total') || g.kind === 'habit';
     const sign = adds ? '+' : '';
-    return h('span', { class: 'pill' }, `${g.title}：${sign}${fmtNum(Number(v))}${g.unit || ''}`);
+    return h('span', { class: 'pill' }, `${g.title}：${sign}${fmtNum(Number(v))}${g.unit || (isMinuteHabit(g) ? '分' : '')}`);
   });
   return h('div', { class: 'rec', onclick: () => openRecord({ record: r }) },
     h('div', { class: 'h' }, h('b', null, dayLabel(r.day)), r.minutes ? h('span', null, fmtMinutes(r.minutes)) : null, r.mood ? h('span', null, moodEmoji(r.mood)) : null,
@@ -804,7 +804,10 @@ function openRecord({ record = null, hobby_id = null } = {}) {
   $('#record-msg').textContent = '';
   $('#record-del').hidden = !record;
   rec.getMood = renderStamps($('#record-moods'), record?.mood);
-  $('#minute-quick').replaceChildren(...[15, 30, 45, 60, 90].map(m => h('button', { type: 'button', onclick: () => { recordForm.minutes.value = m; } }, `${m}`)));
+  $('#minute-quick').replaceChildren(...[15, 30, 45, 60, 90].map(m => h('button', { type: 'button', onclick: () => { recordForm.minutes.value = m; recordForm.minutes.dataset.manual = '1'; } }, `${m}`)));
+  // 保存済みの時間が目標ごとの分の合計と違うなら、自分で入れた時間とみなす
+  const minuteSum = Object.entries(record?.amounts || {}).filter(([id]) => isMinuteHabit(state.goals.find(g => g.id === id))).reduce((s, [, v]) => s + Number(v), 0);
+  recordForm.minutes.dataset.manual = record?.minutes != null && record.minutes !== minuteSum ? '1' : '';
   renderRecordHobbies();
   $('#record-goals').replaceChildren(); // 前回開いたときの入力を持ち越さない
   renderRecordGoals();
@@ -913,8 +916,8 @@ const collectItems = () => $$('.item-row', recordForm).map(row => ({
   goal_id: $('.i-goal', row).value || null,
 })).filter(it => it.name);
 
-// その趣味の積み上げ・到達・量で数える習慣の目標ごとに、量や測定値の入力欄を出す
-const takesAmount = g => g.kind === 'total' || g.kind === 'reach' || g.kind === 'quit' || (g.kind === 'habit' && g.metric === 'amount');
+// その趣味の積み上げ・到達・やめる・習慣（量・時間）の目標ごとに、量や測定値の入力欄を出す
+const takesAmount = g => g.kind === 'total' || g.kind === 'reach' || g.kind === 'quit' || (g.kind === 'habit' && g.metric !== 'days');
 
 function renderRecordGoals() {
   const saved = rec.record?.hobby_id === rec.hobbyId ? rec.record.amounts || {} : {};
@@ -933,7 +936,9 @@ function renderRecordGoals() {
       hint = `この日の量を入力・上限 ${fmtNum(t.limit)}${g.unit || ''}${t.stage ? `（「${t.stage.title}」）` : ''}・基準 ${fmtNum(Number(g.target))}${g.unit || ''}。ゼロの日は 0`;
     } else if (g.kind === 'habit') {
       const s = habitStats(g, recs, day);
-      hint = `やった分を入力・${g.period === 'week' ? 'この週' : 'この日'} ${fmtNum(s.value)}/${fmtNum(s.target)}${g.unit || ''}`;
+      hint = isMinuteHabit(g)
+        ? `やった分数を入力・${g.period === 'week' ? 'この週' : 'この日'} ${fmtNum(s.value)}/${fmtNum(s.target)}分（上の「やった時間」に合計が自動で入ります）`
+        : `やった分を入力・${g.period === 'week' ? 'この週' : 'この日'} ${fmtNum(s.value)}/${fmtNum(s.target)}${g.unit || ''}`;
     } else if (g.kind === 'total' && g.input_mode !== 'total') {
       const p = goalProgress(g, recs, todayStr());
       hint = `やった分を入力・いま ${fmtNum(p.value)}/${fmtNum(p.target)}${g.unit || ''}`;
@@ -945,11 +950,19 @@ function renderRecordGoals() {
     }
     return h('div', { class: 'rg' },
       h('span', { class: 't' }, `${GOAL_KINDS[g.kind].icon} ${g.title}`),
-      h('span', { class: 'in' }, h('input', { type: 'number', step: 'any', inputmode: 'decimal', class: 'num', 'data-goal': g.id, value: amounts[g.id] ?? '' }), g.unit || ''),
+      h('span', { class: 'in' }, h('input', { type: 'number', step: 'any', inputmode: 'decimal', class: 'num', 'data-goal': g.id, 'data-minute': isMinuteHabit(g) || null, value: amounts[g.id] ?? '', oninput: isMinuteHabit(g) ? syncMinutes : null }), g.unit || (isMinuteHabit(g) ? '分' : '')),
       h('span', { class: 'hint' }, hint),
       h('span', { class: 'hint auto-hint', hidden: true }, '↑ 下の内訳の合計を自動で入れています'));
   }));
   syncGoalInputs();
+}
+
+// 時間の習慣（ストレッチ朝・夜など）の欄を入れたら、「やった時間」に合計を入れる（自分で入れた時間は上書きしない）
+function syncMinutes() {
+  const f = recordForm.minutes;
+  if (f.dataset.manual === '1') return;
+  const ins = $$('[data-minute]', recordForm).filter(i => i.value !== '');
+  f.value = ins.length ? ins.reduce((s, i) => s + (Number(i.value) || 0), 0) : '';
 }
 
 function showPhotoPreview() {
@@ -961,6 +974,7 @@ function showPhotoPreview() {
   else if (rec.photoPath) { img.removeAttribute('src'); img.dataset.photo = rec.photoPath; hydratePhotos(img.parentNode); }
 }
 
+recordForm.minutes.addEventListener('input', () => { recordForm.minutes.dataset.manual = recordForm.minutes.value === '' ? '' : '1'; });
 recordForm.day.addEventListener('change', () => renderRecordGoals()); // 描き直したあと内訳の合計も入れ直す（renderRecordGoals の中で）
 
 $('#photo-input').addEventListener('change', async ev => {
@@ -1215,8 +1229,8 @@ function renderGoalStatus() {
   const act = (label, status, cls) => h('button', { type: 'button', class: cls, onclick: async () => { goalDlg.close(); await setGoalStatus(g, status); } }, label);
   row.replaceChildren(
     h('span', { class: 'hint' }, `状態：${{ active: '進行中', done: `達成（${g.done_at ? shortDay(g.done_at) : ''}）`, dropped: 'やめた' }[g.status]}`),
-    g.status === 'active' ? [act('🎉 達成にする', 'done'), act('やめる', 'dropped')]
-      : g.status === 'done' ? act('進行中に戻す', 'active') : act('再開する', 'active'));
+    ...(g.status === 'active' ? [act('🎉 達成にする', 'done'), act('やめる', 'dropped')]
+      : g.status === 'done' ? [act('進行中に戻す', 'active')] : [act('再開する', 'active')]));
 }
 
 // 変更点を「目標 5000回 → 3000回」のような文にする
