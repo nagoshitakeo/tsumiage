@@ -151,6 +151,21 @@ input[type=color] { padding: 2px; width: 36px; height: 34px; flex: none; }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--c); }
 
 /* ---------- ホーム ---------- */
+.insights { display: grid; gap: 6px; }
+.insight {
+  display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center;
+  padding: 10px 12px; border-radius: 10px; font-size: 13px;
+  background: color-mix(in srgb, var(--accent-2) 8%, var(--bg)); border: 1px solid color-mix(in srgb, var(--accent-2) 30%, var(--line-strong));
+}
+.insight.warn { background: color-mix(in srgb, var(--warn) 10%, var(--bg)); border-color: color-mix(in srgb, var(--warn) 40%, var(--line-strong)); }
+.insight.late { background: color-mix(in srgb, var(--danger) 9%, var(--bg)); border-color: color-mix(in srgb, var(--danger) 40%, var(--line-strong)); }
+.insight .icon { font-size: 18px; }
+.insight .acts { display: flex; gap: 4px; }
+.insight .x { background: none; border-color: transparent; color: var(--muted); }
+@media (max-width: 700px) {
+  .insight { grid-template-columns: auto 1fr; }
+  .insight .acts { grid-column: 2; justify-content: flex-end; }
+}
 .today-list { display: grid; gap: 6px; }
 .habit-row {
   display: grid; grid-template-columns: auto 1fr auto; gap: 4px 10px; align-items: center;

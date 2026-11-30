@@ -22,6 +22,15 @@ export const fmtMinutes = m => {
 };
 export const fmtNum = v => (v == null || Number.isNaN(v) ? '-' : Number.isInteger(v) ? String(v) : String(Math.round(v * 10) / 10));
 
+// ペースを読みやすい単位で（1日1未満なら週、週1未満なら月あたりにする）
+// 2つのペースを比べるときは scaleBy に同じ値を渡して単位をそろえる
+export function fmtRate(perDay, unit = '', scaleBy = perDay) {
+  const r = v => fmtNum(Math.ceil(v * 10) / 10);
+  if (scaleBy >= 1 || scaleBy === 0) return `1日${r(perDay)}${unit}`;
+  if (scaleBy * 7 >= 1) return `週${r(perDay * 7)}${unit}`;
+  return `月${r(perDay * 30)}${unit}`;
+}
+
 // 気分スタンプ（timeboxing と同じ並び）
 export const MOODS = [[5, '😆'], [4, '🙂'], [3, '😐'], [2, '😟'], [1, '😣']];
 export const moodEmoji = v => MOODS.find(([m]) => m === v)?.[1] ?? '';
@@ -198,6 +207,59 @@ export function nextBadge(recs) {
   if (h) cands.push({ label: `累計${h}時間`, rest: `あと${fmtMinutes(h * 60 - minutes)}`, ratio: minutes / (h * 60) });
   if (d) cands.push({ label: `${d}日記録`, rest: `あと${d - days}日`, ratio: days / d });
   return cands.sort((a, b) => b.ratio - a.ratio)[0] || null;
+}
+
+// ---------- 気づき ----------
+// 目標が遅れていそうなこと・途切れそうなことを集める。level: late（期限切れ）/ warn（注意）/ info（お知らせ）
+// key はその日のうちに「×」で隠すための識別子
+export function insights(hobbies, goals, records, today) {
+  const out = [];
+  const add = (level, hobby, goal, kind, text, action) => out.push({ level, hobby, goal, key: `${kind}:${goal?.id || hobby.id}`, text, action });
+  for (const hb of hobbies.filter(x => !x.archived)) {
+    const recs = records.filter(r => r.hobby_id === hb.id);
+    const active = goals.filter(g => g.hobby_id === hb.id && g.status === 'active');
+    for (const g of active) {
+      const unit = g.unit || '';
+      const p = goalProgress(g, recs, today);
+      const overdue = g.due_date && g.due_date < today && g.kind !== 'habit' && !p.reached;
+      if (overdue) {
+        const now = g.kind === 'total' ? `（${fmtNum(p.value)}/${fmtNum(p.target)}${unit}）` : g.kind === 'reach' && p.value != null ? `（いま ${fmtNum(p.value)}${unit}）` : '';
+        add('late', hb, g, 'overdue', `「${g.title}」の期限を${diffDays(g.due_date, today)}日過ぎています${now}`, 'goal');
+        continue;
+      }
+      if (g.kind === 'total' && g.due_date && !p.reached && p.predicted && !p.onTrack && diffDays(g.start_date, today) >= 7) {
+        // 期限まで2か月以上あるものは急ぎではないのでお知らせ扱い
+        add(p.daysLeft > 60 ? 'info' : 'warn', hb, g, 'pace', `「${g.title}」このままだと期限（${shortDay(g.due_date)}）に間に合いません。あと${p.daysLeft}日で${fmtNum(p.target - p.value)}${unit}、${fmtRate(p.needPerDay, unit)}ペースが必要（いまは${fmtRate(p.rate, unit, p.needPerDay)}）`, 'goal');
+      }
+      if (g.kind === 'check' && g.due_date && diffDays(today, g.due_date) <= 7) {
+        add('warn', hb, g, 'due', `「${g.title}」の期限まであと${diffDays(today, g.due_date)}日`, 'goal');
+      }
+      if (g.kind === 'reach') {
+        const last = p.points.length ? p.points[p.points.length - 1].day : null;
+        const since = last ? diffDays(last, today) : diffDays(g.start_date, today);
+        if (since >= 14) add('info', hb, g, 'measure', last ? `「${g.title}」最後に測ってから${since}日たっています` : `「${g.title}」まだ一度も測っていません`, 'record');
+      }
+      if (g.kind === 'habit') {
+        const s = habitStats(g, recs, today);
+        if (g.period !== 'week' && !s.met && s.streak >= 3) {
+          add('warn', hb, g, 'streak', `「${g.title}」今日まだです（🔥${s.streak}日連続中・あと${fmtNum(s.target - s.value)}${s.unitLabel}）`, 'record');
+        }
+        if (g.period === 'week' && !s.met) {
+          const left = 7 - diffDays(weekStartOf(today), today); // 今日を含む今週の残り日数
+          const need = s.target - s.value;
+          const tight = g.metric === 'days' ? need >= left : left <= 2;
+          if (tight) add('warn', hb, g, 'week', `「${g.title}」今週あと${left}日で${fmtNum(need)}${s.unitLabel}${g.metric === 'days' ? '必要' : '足りていません'}${s.streak ? `（🔥${s.streak}週連続中）` : ''}`, 'record');
+        }
+      }
+    }
+    if (active.length) {
+      const last = recs.reduce((m, r) => (r.day > m ? r.day : m), '');
+      const since = last ? diffDays(last, today) : null;
+      if (since != null && since >= 7) add('info', hb, null, 'idle', `${since}日間記録がありません`, 'record');
+    }
+  }
+  const order = { late: 0, warn: 1, info: 2 };
+  return out.sort((a, b) => order[a.level] - order[b.level]);
 }
 
 // ---------- サマリ ----------

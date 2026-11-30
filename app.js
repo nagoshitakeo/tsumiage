@@ -3,7 +3,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import {
   addDays, diffDays, todayStr, dayLabel, shortDay, weekStartOf, monthStartOf, monthEndOf, parseDay, fmtDay,
   fmtMinutes, fmtNum, MOODS, moodEmoji, GOAL_KINDS, habitStats, goalProgress, reachStats, isReached, isBetter,
-  hobbyBadges, nextBadge, summarize, activityByDay,
+  hobbyBadges, nextBadge, summarize, activityByDay, insights, fmtRate,
 } from './logic.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -39,6 +39,7 @@ const state = {
   sum: { unit: ls.get('ts.sumUnit', 'week'), anchor: todayStr() },
   tlFilter: null,
   showAllRecords: false,
+  showAllInsights: false,
 };
 let store;
 
@@ -149,7 +150,7 @@ function goalInfo(g, recs, today) {
           ? h('span', { class: 'pill ok' }, `このペースなら ${shortDay(p.predicted)} 達成`)
           : h('span', { class: 'pill late' }, `このペースだと ${shortDay(p.predicted)}（期限 ${shortDay(g.due_date)}）`));
       }
-      if (p.daysLeft >= 0) pills.push(h('span', { class: 'pill' }, `あと${p.daysLeft}日・1日${fmtNum(Math.ceil(p.needPerDay * 10) / 10)}${unit}`));
+      if (p.daysLeft >= 0) pills.push(h('span', { class: 'pill' }, `あと${p.daysLeft}日・${fmtRate(p.needPerDay, unit)}ペース`));
     }
   } else if (g.kind === 'reach') {
     nums.push(p.value == null ? '未計測' : h('b', null, `${fmtNum(p.value)}${unit}`));
@@ -227,6 +228,24 @@ function renderHome() {
     return page;
   }
 
+  // 気づき（遅れ・期限切れ・途切れそうなこと）。×でその日は隠せる
+  const dismissed = ls.get('ts.dismiss', {});
+  const ins = insights(state.hobbies, state.goals, state.records, today).filter(i => dismissed[i.key] !== today);
+  if (ins.length) {
+    const shown = state.showAllInsights ? ins : ins.slice(0, 4);
+    page.append(h('section', null,
+      h('div', { class: 'section-h' }, h('h2', null, '気づき'), h('span', { class: 'hint' }, '見直すきっかけに。×でその日は表示しません')),
+      h('div', { class: 'insights' }, shown.map(i => h('div', { class: `insight ${i.level}`, style: `--c:${i.hobby.color}` },
+        h('span', { class: 'icon' }, i.hobby.icon),
+        h('span', { class: 'text' }, i.text),
+        h('span', { class: 'acts' },
+          i.action === 'goal'
+            ? h('button', { class: 'small', onclick: () => openGoal(i.goal) }, '見直す')
+            : h('button', { class: 'small', onclick: () => openRecord({ hobby_id: i.hobby.id }) }, '記録する'),
+          h('button', { class: 'small x', title: '今日は表示しない', onclick: () => dismissInsight(i.key) }, '×'))))),
+      ins.length > shown.length ? h('button', { class: 'link', onclick: () => { state.showAllInsights = true; render(); } }, `ほか${ins.length - shown.length}件`) : null));
+  }
+
   // 今日の習慣
   const habits = hobbies.flatMap(hb => habitGoalsOf(hb.id).map(g => ({ hb, g, s: habitStats(g, recsOf(hb.id), today) })));
   const metCount = habits.filter(x => x.s.met).length;
@@ -267,6 +286,15 @@ function renderHome() {
         h('span', null, `${f.hb.icon} ${f.text}`))))));
   }
   return page;
+}
+
+function dismissInsight(key) {
+  const today = todayStr();
+  // 今日以外の古い「×」は捨てる
+  const d = Object.fromEntries(Object.entries(ls.get('ts.dismiss', {})).filter(([, day]) => day === today));
+  d[key] = today;
+  ls.set('ts.dismiss', d);
+  render();
 }
 
 function hobbyCard(hb, today) {
