@@ -3,7 +3,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import {
   addDays, diffDays, todayStr, dayLabel, shortDay, weekStartOf, monthStartOf, monthEndOf, parseDay, fmtDay,
   fmtMinutes, fmtNum, MOODS, moodEmoji, GOAL_KINDS, habitStats, goalProgress, reachStats, isReached, isBetter,
-  hobbyBadges, nextBadge, badgeCatalog, summarize, activityByDay, insights, fmtRate,
+  hobbyBadges, nextBadge, badgeCatalog, summarize, activityByDay, insights, fmtRate, linkSumGoals,
 } from './logic.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -115,6 +115,7 @@ function route() {
 }
 
 function render(toTop = false) {
+  linkSumGoals(state.goals); // 目標の追加・変更のたびに、大目標の量を数える小目標の印を付け直す
   const view = $('#view');
   const scroll = view.scrollTop;
   const tab = state.route.name === 'hobby' ? 'home' : state.route.name;
@@ -359,8 +360,9 @@ function renderHobby(id) {
     h('div', { class: 'section-h' }, h('h2', null, '目標'), h('span', { class: 'hint' }, 'タップで編集。変更は年表に残ります')),
     tops.length ? h('div', { class: 'goal-tree' }, tops.map(g => {
       const kids = active.filter(k => k.parent_id === g.id);
+      const folded = isFolded(g.id);
       return h('div', { class: 'goal-tree' }, goalCard(g, recs, today, hb, true),
-        kids.length ? h('div', { class: 'children' }, kids.map(k => goalCard(k, recs, today, hb, false))) : null);
+        kids.length && !folded ? h('div', { class: 'children' }, kids.map(k => goalCard(k, recs, today, hb, false))) : null);
     })) : h('p', { class: 'hint' }, 'まだ目標がありません。「＋ 目標」から作れます'),
     closed.length ? h('details', { class: 'closed-goals' }, h('summary', null, `達成・やめた目標（${closed.length}）`),
       h('div', { class: 'goal-tree' }, closed.map(g => goalCard(g, recs, today, hb, false)))) : null));
@@ -408,11 +410,24 @@ function goalCard(g, recs, today, hb, big) {
         class: `check-btn${g.status === 'done' ? ' on' : ''}`, title: g.status === 'done' ? '未達成に戻す' : '達成にする',
         onclick: ev => { ev.stopPropagation(); setGoalStatus(g, g.status === 'done' ? 'active' : 'done'); },
       }, '✓') : null,
+      big && kids.some(k => k.status === 'active') ? h('button', {
+        class: 'small', title: isFolded(g.id) ? '小目標を開く' : '小目標をたたむ',
+        onclick: ev => { ev.stopPropagation(); toggleFold(g.id); },
+      }, `${isFolded(g.id) ? '▸' : '▾'} 小目標 ${kids.filter(k => k.status === 'active').length}`) : null,
       big && g.status === 'active' ? h('button', { class: 'small', onclick: ev => { ev.stopPropagation(); openGoal(null, { hobby_id: g.hobby_id, parent_id: g.id }); } }, '＋小目標') : null),
     g.kind !== 'check' ? pbar(p.pct, hb.color) : null,
     h('div', { class: 'nums' }, nums, kids.length ? h('span', null, `小目標 ${kidsDone}/${kids.length} 達成`) : null, pills));
   if (g.kind === 'reach') card.append(sparkline(g, p.points, hb.color) || '');
   return card;
+}
+
+// 小目標の開閉（たたんだ大目標のIDを端末に覚えておく）
+const isFolded = id => ls.get('ts.folded', []).includes(id);
+function toggleFold(id) {
+  const s = new Set(ls.get('ts.folded', []));
+  if (s.has(id)) s.delete(id); else s.add(id);
+  ls.set('ts.folded', [...s]);
+  render();
 }
 
 function recordItem(r, hb) {
@@ -681,7 +696,8 @@ function renderRecordGoals() {
   const amounts = { ...saved, ...typed };
   const recs = recsOf(rec.hobbyId).filter(r => r.id !== rec.record?.id);
   const day = recordForm.day.value || todayStr();
-  const goals = goalsOf(rec.hobbyId).filter(g => takesAmount(g) && (g.status === 'active' || amounts[g.id] != null));
+  // 大目標の量で数える小目標は、大目標の欄に入れれば済むので欄を出さない
+  const goals = goalsOf(rec.hobbyId).filter(g => takesAmount(g) && (g.status === 'active' || amounts[g.id] != null) && !(g._sumFrom && amounts[g.id] == null));
   $('#record-goals').replaceChildren(...goals.map(g => {
     let hint;
     if (g.kind === 'habit') {
@@ -799,7 +815,7 @@ async function afterRecord(r, before) {
   const others = recs.filter(x => x.id !== r.id);
   const msgs = [];
   for (const g of goalsOf(r.hobby_id).filter(g => g.status === 'active' && (g.kind === 'total' || g.kind === 'reach'))) {
-    if (r.amounts?.[g.id] == null) continue;
+    if (r.amounts?.[g.id] == null && !(g._sumFrom && r.amounts?.[g._sumFrom] != null)) continue;
     if (isReached(g, recs)) {
       await setGoalStatus(g, 'done', r.day, false);
       msgs.push(`🎉「${g.title}」達成！`);

@@ -112,7 +112,25 @@ export const goalPoints = (goal, recs) => recs
 export function totalValue(goal, recs) {
   const pts = goalPoints(goal, recs);
   if (goal.input_mode === 'total') return pts.length ? pts[pts.length - 1].value : 0;
-  return pts.reduce((s, p) => s + p.value, 0);
+  let sum = pts.reduce((s, p) => s + p.value, 0);
+  // 大目標の量を期間で区切って数える小目標（linkSumGoals で印を付けたもの）
+  if (goal._sumFrom) {
+    const end = goal.due_date || '9999-12-31';
+    for (const p of goalPoints({ id: goal._sumFrom }, recs)) if (p.day >= goal.start_date && p.day <= end) sum += p.value;
+  }
+  return sum;
+}
+
+// 小目標が「大目標と同じ量を、自分の期間だけ数える」ものなら、大目標のIDを _sumFrom に入れる
+// 条件：どちらも「やった分を足す」積み上げで、単位が同じ。こうすると記録は大目標に入れるだけで済む
+export function linkSumGoals(goals) {
+  const byId = new Map(goals.map(g => [g.id, g]));
+  const adds = g => g && g.kind === 'total' && g.input_mode !== 'total';
+  for (const g of goals) {
+    const p = byId.get(g.parent_id);
+    g._sumFrom = adds(g) && adds(p) && (g.unit || '') === (p.unit || '') ? p.id : null;
+  }
+  return goals;
 }
 
 export const isBetter = (goal, a, b) => (goal.direction === 'down' ? a < b : a > b);
