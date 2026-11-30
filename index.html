@@ -121,6 +121,7 @@
           <button type="button" data-kind="total">▲ 積み上げ</button>
           <button type="button" data-kind="reach">◎ 到達</button>
           <button type="button" data-kind="check">✓ チェック</button>
+          <button type="button" data-kind="quit">🚭 やめる</button>
         </div>
         <span class="hint" id="kind-hint"></span>
       </div>
@@ -155,6 +156,27 @@
           <label class="radio"><input type="radio" name="direction" value="up" checked> 上げる</label>
           <label class="radio"><input type="radio" name="direction" value="down"> 下げる</label>
         </div>
+      </div>
+
+      <div class="kind-fields" data-for="quit">
+        <div class="row">
+          <span>以前は1日</span><input type="number" name="quit_base" min="0" step="any" class="num" inputmode="decimal">
+          <input type="text" name="quit_unit" maxlength="10" placeholder="単位（本・杯…）" class="unit">
+        </div>
+        <div class="row">
+          <span>1単位の値段</span><input type="number" name="unit_price" min="0" step="any" class="num" inputmode="decimal"><span>円（任意。節約額を出します）</span>
+        </div>
+        <label class="field">この日以降は、記録がない日も「0」とみなす（任意・放っておくモード）
+          <input type="date" name="passive_from">
+        </label>
+        <p class="hint">段階（例：11/30〜12/6 は1日16本まで）は、保存したあと「＋段階」で足します。毎日はホームの「今日」から「達成」を押すか、量を記録します。</p>
+      </div>
+      <div class="kind-fields" data-for="stage">
+        <div class="row">
+          <span>この期間は1日</span><input type="number" name="stage_limit" min="0" step="any" class="num" inputmode="decimal">
+          <span id="stage-unit">本</span><span>まで</span>
+        </div>
+        <p class="hint">期限を空にすると「開始日以降ずっと」になります（最後の段階など）。</p>
       </div>
 
       <div class="row">

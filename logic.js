@@ -46,7 +46,111 @@ export const GOAL_KINDS = {
   total: { label: '積み上げ', icon: '▲' },
   reach: { label: '到達', icon: '◎' },
   check: { label: 'チェック', icon: '✓' },
+  quit: { label: '減らす・やめる', icon: '🚭' },
+  stage: { label: '段階', icon: '▸' },
 };
+
+export const fmtYen = v => `${Math.round(v).toLocaleString('ja-JP')}円`;
+
+// ---------- 減らす・やめる（禁煙など） ----------
+// quit 目標：target = 以前の1日の量（基準）、unit = 単位、unit_price = 1単位の値段、passive_from = この日以降は記録なしでも0とみなす
+// stage 小目標：start_date〜due_date（なければ以降ずっと）の間、1日 target まで
+// 記録は amounts[quit目標のID] に「その日の量（吸った本数）」を入れる
+
+export const QUIT_STREAK_BADGES = [[1, '1日'], [3, '3日'], [7, '1週間'], [14, '2週間'], [30, '1か月'], [90, '3か月'], [180, '半年'], [365, '1年']];
+export const QUIT_SAVED_BADGES = [100, 500, 1000, 3000, 7300];
+export const QUIT_YEN_BADGES = [10000, 50000, 100000, 200000];
+
+// その日に有効な段階（なければ null）
+export function stageOn(stages, day) {
+  let cur = null;
+  for (const s of stages) if (s.start_date <= day && (!s.due_date || day <= s.due_date)) cur = s;
+  return cur;
+}
+
+// その日の量（記録の合計）。記録がなく「放っておく」日以降なら0、それ以外は null（入力なし）
+export function quitAmount(goal, recs, day) {
+  const rs = recs.filter(r => r.day === day && r.amounts?.[goal.id] != null && r.amounts[goal.id] !== '');
+  if (rs.length) return rs.reduce((s, r) => s + Number(r.amounts[goal.id]), 0);
+  if (goal.passive_from && day >= goal.passive_from) return 0;
+  return null;
+}
+
+// 1日ぶんの状態：上限・量・節約・達成
+export function quitDay(goal, stages, recs, day) {
+  const base = Number(goal.target) || 0;
+  const stage = stageOn(stages, day);
+  const limit = stage ? Number(stage.target) : base;
+  const amount = quitAmount(goal, recs, day);
+  return {
+    day, stage, limit, amount,
+    saved: amount == null ? null : Math.max(0, base - amount),
+    met: amount != null && amount <= limit,
+  };
+}
+
+// 全体の状況：今日、連続、節約の合計、段階ごとの結果、バッジ
+export function quitStats(goal, stages, recs, today) {
+  const base = Number(goal.target) || 0;
+  const price = Number(goal.unit_price) || 0;
+  const days = [];
+  for (let d = goal.start_date; d <= today; d = addDays(d, 1)) days.push(quitDay(goal, stages, recs, d));
+  const todayInfo = days.length ? days[days.length - 1] : quitDay(goal, stages, recs, today);
+
+  // 連続：今日がまだ入力なしなら昨日まででも途切れていない扱い
+  const streakOf = ok => {
+    let n = 0;
+    for (let i = days.length - 1; i >= 0; i--) {
+      if (i === days.length - 1 && days[i].amount == null) continue;
+      if (!ok(days[i])) break;
+      n++;
+    }
+    return n;
+  };
+  const streak = streakOf(d => d.met); // 段階の上限を守れた日
+  const zeroStreak = streakOf(d => d.amount === 0); // 1本も吸わなかった日
+
+  let saved = 0, bestZero = 0, run = 0;
+  const badges = [];
+  let si = 0, yi = 0;
+  for (const d of days) {
+    if (d.saved != null) saved += d.saved;
+    while (si < QUIT_SAVED_BADGES.length && saved >= QUIT_SAVED_BADGES[si]) {
+      badges.push({ key: `qs${goal.id}-${QUIT_SAVED_BADGES[si]}`, icon: '🚭', label: `節約${QUIT_SAVED_BADGES[si]}${goal.unit || ''}`, day: d.day });
+      si++;
+    }
+    while (price && yi < QUIT_YEN_BADGES.length && saved * price >= QUIT_YEN_BADGES[yi]) {
+      badges.push({ key: `qy${goal.id}-${QUIT_YEN_BADGES[yi]}`, icon: '💰', label: `節約${fmtYen(QUIT_YEN_BADGES[yi])}`, day: d.day });
+      yi++;
+    }
+    run = d.amount === 0 ? run + 1 : 0;
+    if (run > bestZero) {
+      bestZero = run;
+      const b = QUIT_STREAK_BADGES.find(([n]) => n === run);
+      if (b) badges.push({ key: `qz${goal.id}-${b[0]}`, icon: '🌿', label: `${b[1]}吸わなかった`, day: d.day });
+    }
+  }
+
+  // 段階ごと：期間のうち今日までの日数、守れた日数、入力なしの日数。最後まで守れたら「クリア」
+  const stageResults = stages.map(s => {
+    const end = s.due_date && s.due_date < today ? s.due_date : today;
+    const inStage = days.filter(d => d.day >= s.start_date && d.day <= end);
+    const met = inStage.filter(d => d.met).length;
+    const finished = !!s.due_date && s.due_date < today;
+    const cleared = finished && inStage.length > 0 && met === inStage.length;
+    if (cleared) badges.push({ key: `qc${s.id}`, icon: '🏁', label: `段階クリア「${s.title}」`, day: s.due_date });
+    return {
+      stage: s, days: inStage.length, met, missing: inStage.filter(d => d.amount == null).length,
+      state: s.start_date > today ? 'future' : finished ? (cleared ? 'cleared' : 'ended') : 'current', cleared,
+    };
+  });
+
+  return {
+    today: todayInfo, streak, zeroStreak, bestZero, saved, yen: saved * price, base, price,
+    stageResults, badges: badges.sort((a, b) => a.day.localeCompare(b.day)),
+    passive: !!goal.passive_from && today >= goal.passive_from,
+  };
+}
 
 // 習慣の1期間の区切り（日単位なら日付、週単位なら週の月曜）
 const periodKey = (goal, day) => (goal.period === 'week' ? weekStartOf(day) : day);
@@ -147,6 +251,9 @@ export function linkSumGoals(goals) {
     g._sumFrom = adds(g) && adds(p) && sameUnit(g, p) ? p.id : null;
     // 単位に加えて「上げる／下げる」も同じときだけ（体重(下げる)の下のベンチプレス(上げる)を同じ値と取り違えない）
     g._measureFrom = g.kind === 'reach' && p?.kind === 'reach' && sameUnit(g, p) && (g.direction || 'up') === (p.direction || 'up') ? p.id : null;
+    // 減らす・やめる：段階（小目標）を開始日順に、段階からは親を引けるように
+    g._quit = g.kind === 'stage' && p?.kind === 'quit' ? p : null;
+    if (g.kind === 'quit') g._stages = goals.filter(s => s.parent_id === g.id && s.kind === 'stage').sort((a, b) => a.start_date.localeCompare(b.start_date));
   }
   return goals;
 }
@@ -168,6 +275,18 @@ export function goalProgress(goal, recs, today) {
     return { ...s, pct: Math.min(1, s.value / (goal.target || 1)) };
   }
   if (goal.kind === 'check') return { pct: goal.status === 'done' ? 1 : 0, reached: goal.status === 'done' };
+  if (goal.kind === 'quit') {
+    const s = quitStats(goal, goal._stages || [], recs, today);
+    const cur = s.stageResults.find(r => r.state === 'current');
+    return { ...s, pct: cur && cur.days ? cur.met / cur.days : s.today.met ? 1 : 0 };
+  }
+  if (goal.kind === 'stage') {
+    const q = goal._quit;
+    if (!q) return { pct: 0 };
+    const r = quitStats(q, q._stages || [goal], recs, today).stageResults.find(x => x.stage.id === goal.id);
+    const total = goal.due_date ? diffDays(goal.start_date, goal.due_date) + 1 : null;
+    return { ...r, total, pct: total ? r.met / total : r.days ? r.met / r.days : 0 };
+  }
   if (goal.kind === 'total') {
     const value = totalValue(goal, recs);
     const target = Number(goal.target) || 0;
@@ -211,8 +330,10 @@ export function isReached(goal, recs) {
 export const HOUR_BADGES = [1, 5, 10, 25, 50, 100, 200, 500, 1000];
 export const DAY_BADGES = [5, 10, 30, 50, 100, 200, 365, 500, 1000];
 
-// 趣味ごとのバッジ（到達した日つき）：累計時間・記録した日数・習慣の連続
-export function hobbyBadges(recs, habitGoals, today) {
+// 趣味ごとのバッジ（到達した日つき）：累計時間・記録した日数・習慣の連続・減らす／やめるの節目
+// goals はその趣味の目標（習慣と減らす・やめるを中から拾う）
+export function hobbyBadges(recs, goals, today) {
+  const habitGoals = goals.filter(g => g.kind === 'habit');
   const out = [];
   const sorted = [...recs].sort((a, b) => a.day.localeCompare(b.day));
   let minutes = 0, hi = 0;
@@ -236,13 +357,15 @@ export function hobbyBadges(recs, habitGoals, today) {
       out.push({ key: `s${g.id}-${b.n}`, icon: '🔥', label: `${b.n}${unit}連続（${g.title}）`, day: b.day });
     }
   }
+  for (const g of goals.filter(g => g.kind === 'quit')) out.push(...quitStats(g, g._stages || [], recs, today).badges);
   return out.sort((a, b) => a.day.localeCompare(b.day));
 }
 
 // バッジの一覧（取ったものも、まだのものも）。種類ごとに全段階を並べる
 // 各段階：{ label, day（取った日。まだなら null）, rest（まだなら「あと◯」）, ratio（次の1つだけ進み具合 0〜1） }
-export function badgeCatalog(recs, habitGoals, today) {
-  const got = new Map(hobbyBadges(recs, habitGoals, today).map(b => [b.key, b.day]));
+export function badgeCatalog(recs, goals, today) {
+  const got = new Map(hobbyBadges(recs, goals, today).map(b => [b.key, b.day]));
+  const habitGoals = goals.filter(g => g.kind === 'habit' && g.status === 'active');
   const minutes = recs.reduce((s, r) => s + (r.minutes || 0), 0);
   const days = new Set(recs.map(r => r.day)).size;
   const group = (title, icon, steps) => {
@@ -261,6 +384,8 @@ export function badgeCatalog(recs, habitGoals, today) {
     group('累計時間', '⏱', HOUR_BADGES.map(n => ({ key: `h${n}`, label: `${n}時間`, rest: `あと${fmtMinutes(n * 60 - minutes)}`, ratio: minutes / (n * 60) }))),
     group('記録した日数', '📅', DAY_BADGES.map(n => ({ key: `d${n}`, label: `${n}日`, rest: `あと${n - days}日`, ratio: days / n }))),
   ];
+  // 時間を記録しない「減らす・やめる」の趣味では、累計時間のバッジは出さない
+  if (!minutes && goals.some(g => g.kind === 'quit')) groups.shift();
   for (const g of habitGoals) {
     const s = habitStats(g, recs, today);
     const unit = g.period === 'week' ? '週' : '日';
@@ -268,6 +393,24 @@ export function badgeCatalog(recs, habitGoals, today) {
       key: `s${g.id}-${n}`, label: `${n}${unit}`,
       rest: `いま${s.streak}${unit}・あと${n - s.streak}${unit}`, ratio: s.streak / n,
     }))));
+  }
+  // 減らす・やめる：吸わなかった連続・節約した量・節約額
+  for (const g of goals.filter(g => g.kind === 'quit')) {
+    const s = quitStats(g, g._stages || [], recs, today);
+    const u = g.unit || '';
+    groups.unshift(
+      group(`${g.title}：やめられた連続`, '🌿', QUIT_STREAK_BADGES.map(([n, l]) => ({
+        key: `qz${g.id}-${n}`, label: l, rest: `いま${s.zeroStreak}日・あと${n - s.zeroStreak}日`, ratio: s.zeroStreak / n,
+      }))),
+      group(`${g.title}：節約した${u || '量'}`, '🚭', QUIT_SAVED_BADGES.map(n => ({
+        key: `qs${g.id}-${n}`, label: `${n}${u}`, rest: `あと${fmtNum(n - s.saved)}${u}`, ratio: s.saved / n,
+      }))),
+    );
+    if (s.price) {
+      groups.splice(2, 0, group(`${g.title}：節約額`, '💰', QUIT_YEN_BADGES.map(n => ({
+        key: `qy${g.id}-${n}`, label: fmtYen(n), rest: `あと${fmtYen(n - s.yen)}`, ratio: s.yen / n,
+      }))));
+    }
   }
   return groups;
 }
@@ -294,6 +437,8 @@ export function insights(hobbies, goals, records, today) {
     const recs = records.filter(r => r.hobby_id === hb.id);
     const active = goals.filter(g => g.hobby_id === hb.id && g.status === 'active');
     for (const g of active) {
+      // 減らす・やめるの段階は期間が過ぎるのが普通なので「期限切れ」扱いしない（毎日の入力はホームの「今日」で促す）
+      if (g.kind === 'quit' || g.kind === 'stage') continue;
       const unit = g.unit || '';
       const p = goalProgress(g, recs, today);
       const overdue = g.due_date && g.due_date < today && g.kind !== 'habit' && !p.reached;
@@ -339,14 +484,28 @@ export function insights(hobbies, goals, records, today) {
 
 // ---------- サマリ ----------
 // 期間内の趣味ごとの集計
-export function summarize(hobbies, records, events, from, to) {
+export function summarize(hobbies, records, events, from, to, goals = [], today = to) {
   const inRange = d => d >= from && d <= to;
   const rows = hobbies.map(h => {
     const recs = records.filter(r => r.hobby_id === h.id && inRange(r.day));
     const moods = [0, 0, 0, 0, 0];
     for (const r of recs) if (r.mood) moods[5 - r.mood]++;
     const evs = events.filter(e => e.hobby_id === h.id && inRange(e.day));
+    // 減らす・やめるの、期間内に節約できた量と金額
+    const quits = goals.filter(g => g.hobby_id === h.id && g.kind === 'quit').map(g => {
+      const all = records.filter(r => r.hobby_id === h.id);
+      let saved = 0, met = 0, n = 0;
+      const end = to < today ? to : today;
+      for (let d = from > g.start_date ? from : g.start_date; d <= end; d = addDays(d, 1)) {
+        const q = quitDay(g, g._stages || [], all, d);
+        n++;
+        if (q.saved != null) saved += q.saved;
+        if (q.met) met++;
+      }
+      return { goal: g, saved, yen: saved * (Number(g.unit_price) || 0), met, days: n };
+    }).filter(q => q.days);
     return {
+      quits,
       hobby: h,
       minutes: recs.reduce((s, r) => s + (r.minutes || 0), 0),
       days: new Set(recs.map(r => r.day)).size,
@@ -442,6 +601,17 @@ export function metricValue(m, rs) {
 export function heatLevels(goals, recs, basis = 'auto') {
   const act = activityByDay(recs);
   const levels = new Map();
+  // 減らす・やめる：節約できた量で塗る（基準どおり全部節約＝一番濃い、節約0＝一番薄い、入力なし＝色なし）
+  const quit = goals.find(g => g.kind === 'quit');
+  if (quit && (basis === 'auto' || basis === 'quit')) {
+    const base = Number(quit.target) || 1;
+    for (let d = quit.start_date, end = todayStr(); d <= end; d = addDays(d, 1)) {
+      const q = quitDay(quit, quit._stages || [], recs, d);
+      if (q.saved == null) continue;
+      levels.set(d, q.saved >= base ? 4 : Math.max(1, Math.ceil((q.saved / base) * 4)));
+    }
+    return levels;
+  }
   if (basis === 'minutes') {
     for (const [day, a] of act) levels.set(day, a.minutes === 0 ? 1 : a.minutes <= 20 ? 1 : a.minutes <= 40 ? 2 : a.minutes <= 60 ? 3 : 4);
     return levels;

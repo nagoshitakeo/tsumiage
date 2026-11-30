@@ -225,5 +225,20 @@ export async function buildSeed(today) {
   Object.assign(grammar, { status: 'done', done_at: addDays(today, -5) });
   event(eng, grammar, 'goal_done', `「${grammar.title}」を達成`, addDays(today, -5));
 
+  // ---------- 禁煙（減らす・やめる。段階つき。2週間前から始めた形） ----------
+  const smoke = hobby('禁煙', '🚭', '#c026d3');
+  const quit = goal(smoke, { title: '禁煙', kind: 'quit', target: 20, unit: '本', unit_price: 30, passive_from: null, start_date: addDays(today, -14) });
+  const stage = (title, from, to, limit) => goal(smoke, { parent_id: quit.id, title, kind: 'stage', target: limit, unit: '本', start_date: addDays(today, from), due_date: to == null ? null : addDays(today, to) });
+  stage('夜を無しに', -14, -8, 16);
+  stage('朝を無しに', -7, -1, 13);
+  stage('通勤を無しに', 0, 6, 11);
+  stage('会社での午前中', 7, 13, 8);
+  stage('全部', 14, null, 0);
+  for (let i = -14; i < 0; i++) {
+    const limit = i < -7 ? 16 : 13;
+    const n = i === -4 ? 18 : i === -2 ? 11 : limit; // 1日だけ吸いすぎ、1日は上限より少なく
+    record(smoke, addDays(today, i), { amounts: { [quit.id]: n }, note: i === -4 ? '飲み会で吸いすぎた' : null, mood: i === -4 ? 2 : null });
+  }
+
   return { hobbies, goals, records, events, photos };
 }

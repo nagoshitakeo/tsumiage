@@ -2,7 +2,7 @@ import { createStore } from './store.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import {
   addDays, diffDays, todayStr, dayLabel, shortDay, weekStartOf, monthStartOf, monthEndOf, parseDay, fmtDay,
-  fmtMinutes, fmtNum, MOODS, moodEmoji, GOAL_KINDS, habitStats, goalProgress, reachStats, isReached, isBetter,
+  fmtMinutes, fmtNum, fmtYen, MOODS, moodEmoji, GOAL_KINDS, quitDay, habitStats, goalProgress, reachStats, isReached, isBetter,
   hobbyBadges, nextBadge, badgeCatalog, summarize, insights, fmtRate, linkSumGoals, heatLevels, heatMetrics, metricValue, itemNames,
 } from './logic.js';
 
@@ -160,6 +160,28 @@ function goalInfo(g, recs, today) {
     if (p.base != null) nums.push(`（はじめ ${fmtNum(p.base)}）`);
     if (p.best && p.points.length > 1) pills.push(h('span', { class: 'pill' }, `🏅 ベスト ${fmtNum(p.best.value)}${unit}`));
     if (g.status === 'active' && g.due_date) pills.push(h('span', { class: p.daysLeft < 0 ? 'pill late' : 'pill' }, p.daysLeft < 0 ? `期限切れ（${shortDay(g.due_date)}）` : `期限 ${shortDay(g.due_date)}・あと${p.daysLeft}日`));
+  } else if (g.kind === 'quit') {
+    // 今日の段階と上限、今日の入力、節約の合計、連続
+    const t = p.today;
+    nums.push('今日 ', h('b', null, t.stage ? `「${t.stage.title}」${fmtNum(t.limit)}${unit}まで` : `${fmtNum(t.limit)}${unit}まで`));
+    nums.push(t.amount == null ? '・まだ記録なし' : `・${fmtNum(t.amount)}${unit}（節約${fmtNum(t.saved)}${unit}）`);
+    if (t.met) pills.push(h('span', { class: 'pill ok' }, '✓ 今日は達成'));
+    pills.push(h('span', { class: 'pill ok' }, `節約 ${fmtNum(p.saved)}${unit}${p.price ? `・${fmtYen(p.yen)}` : ''}`));
+    if (p.streak) pills.push(h('span', { class: 'pill fire' }, `🔥 ${p.streak}日連続で守れた`));
+    if (p.zeroStreak) pills.push(h('span', { class: 'pill fire' }, `🌿 ${p.zeroStreak}日${unit === '本' ? '吸わなかった' : 'ゼロ'}`));
+    if (p.passive) pills.push(h('span', { class: 'pill' }, `放っておくモード（${shortDay(g.passive_from)}〜）`));
+  } else if (g.kind === 'stage') {
+    // 段階：期間・上限・守れた日数
+    const range = `${shortDay(g.start_date)}〜${g.due_date ? shortDay(g.due_date) : ''}`;
+    nums.push(range, '・1日 ', h('b', null, `${fmtNum(Number(g.target))}${unit}まで`));
+    if (p.state === 'future') pills.push(h('span', { class: 'pill' }, `あと${diffDays(today, g.start_date)}日で開始`));
+    else {
+      pills.push(h('span', { class: p.missing ? 'pill' : 'pill ok' }, `守れた ${p.met}/${p.days}日${p.total ? `（全${p.total}日）` : ''}`));
+      if (p.missing) pills.push(h('span', { class: 'pill warn' }, `記録なし ${p.missing}日`));
+      if (p.state === 'current') pills.push(h('span', { class: 'pill fire' }, 'いまの段階'));
+      if (p.cleared) pills.push(h('span', { class: 'pill ok' }, '🏁 クリア'));
+      if (p.state === 'ended' && !p.cleared) pills.push(h('span', { class: 'pill' }, '終了'));
+    }
   } else if (g.status === 'active' && g.due_date) {
     const left = diffDays(today, g.due_date);
     pills.push(h('span', { class: left < 0 ? 'pill late' : 'pill' }, left < 0 ? `期限切れ（${shortDay(g.due_date)}）` : `期限 ${shortDay(g.due_date)}・あと${left}日`));
@@ -196,8 +218,13 @@ function heatmap(hb, recs, weeks, { small = false, months = false } = {}) {
   const basis = hb.heat_basis || 'auto';
   const levels = heatLevels(goals, recs, basis);
   const metrics = heatMetrics(goals, recs);
-  // マウスを乗せたときに、その日の時間と量を出す
+  const quit = goals.find(g => g.kind === 'quit');
+  // マウスを乗せたときに、その日の時間と量を出す（減らす・やめるは量と節約）
   const tip = day => {
+    if (quit && (basis === 'auto' || basis === 'quit')) {
+      const q = quitDay(quit, quit._stages || [], recs, day);
+      return `${dayLabel(day)} ${q.amount == null ? '記録なし' : `${fmtNum(q.amount)}${quit.unit || ''}・節約${fmtNum(q.saved)}${quit.unit || ''}`}`;
+    }
     const rs = recs.filter(r => r.day === day);
     if (!rs.length) return `${dayLabel(day)} -`;
     const parts = metrics.map(m => {
@@ -227,7 +254,7 @@ function heatmap(hb, recs, weeks, { small = false, months = false } = {}) {
   if (!months) return grid;
   // 濃さの基準を選ぶ（趣味ごとに保存）
   const opts = [
-    ['auto', `自動（${metrics.map(m => m.label).join('・') || '記録した量'}の平均）`],
+    ['auto', quit ? `自動（節約した${quit.unit || '量'}）` : `自動（${metrics.map(m => m.label).join('・') || '記録した量'}の平均）`],
     ['minutes', '時間（20・40・60分で区切る）'],
     ...metrics.filter(m => m.goalIds).map(m => [m.key, `${m.label}だけ`]),
   ];
@@ -282,23 +309,38 @@ function renderHome() {
       ins.length > shown.length ? h('button', { class: 'link', onclick: () => { state.showAllInsights = true; render(); } }, `ほか${ins.length - shown.length}件`) : null));
   }
 
-  // 今日の習慣
+  // 今日の習慣と、減らす・やめる（放っておくモードの日以降は出さない）
   const habits = hobbies.flatMap(hb => habitGoalsOf(hb.id).map(g => ({ hb, g, s: habitStats(g, recsOf(hb.id), today) })));
-  const metCount = habits.filter(x => x.s.met).length;
+  const quits = hobbies.flatMap(hb => goalsOf(hb.id).filter(g => g.kind === 'quit' && g.status === 'active' && g.start_date <= today
+    && !(g.passive_from && today >= g.passive_from)).map(g => ({ hb, g, t: quitDay(g, g._stages || [], recsOf(hb.id), today) })));
+  const metCount = habits.filter(x => x.s.met).length + quits.filter(x => x.t.met).length;
+  const total = habits.length + quits.length;
+  // 今日まだ記録していない趣味（放っておくモードの減らす・やめるだけの趣味は除く）
+  const quietOnly = hb => { const gs = goalsOf(hb.id).filter(g => g.status === 'active'); return gs.length && gs.every(g => (g.kind === 'quit' && g.passive_from && today >= g.passive_from) || g.kind === 'stage'); };
+  const notYet = hobbies.filter(hb => !recsOf(hb.id).some(r => r.day === today) && !quietOnly(hb));
   page.append(h('section', null,
-    h('div', { class: 'section-h' }, h('h2', null, `今日 ${dayLabel(today)}`), habits.length ? h('span', { class: 'hint' }, `習慣 ${metCount}/${habits.length} 達成`) : null),
-    habits.length
-      ? h('div', { class: 'today-list' }, habits.map(({ hb, g, s }) => h('div', {
-        class: `habit-row${s.met ? ' met' : ''}`, style: `--c:${hb.color}`,
-        onclick: () => openRecord({ hobby_id: hb.id }),
-      },
-      h('span', { class: 'icon' }, hb.icon),
-      h('span', { class: 'name' }, hb.name, h('small', null, g.title)),
-      h('span', { class: 'right' },
-        s.met ? h('span', { class: 'check-mark' }, '✓') : null,
-        h('span', null, `${fmtNum(s.value)}/${fmtNum(s.target)}${s.unitLabel}`),
-        s.streak ? h('span', { class: 'pill fire' }, `🔥${s.streak}`) : null),
-      pbar(Math.min(1, s.value / s.target), hb.color))))
+    h('div', { class: 'section-h' }, h('h2', null, `今日 ${dayLabel(today)}`), total ? h('span', { class: 'hint' }, `${metCount}/${total} 達成`) : null),
+    h('div', { class: 'not-yet' }, notYet.length
+      ? [h('span', { class: 'hint' }, '今日まだ：'), notYet.map(hb => h('button', { type: 'button', class: 'small', style: `--c:${hb.color}`, title: `${hb.name}を記録する`, onclick: () => openRecord({ hobby_id: hb.id }) }, `${hb.icon} ${hb.name}`))]
+      : h('span', { class: 'check-mark' }, '✓ 今日は全部の趣味を記録しました')),
+    total
+      ? h('div', { class: 'today-list' },
+        quits.map(({ hb, g, t }) => h('div', { class: `habit-row${t.met ? ' met' : ''}`, style: `--c:${hb.color}`, onclick: () => { location.hash = `#/hobby/${hb.id}`; } },
+          h('span', { class: 'icon' }, hb.icon),
+          h('span', { class: 'name' }, hb.name, h('small', null, t.stage ? `「${t.stage.title}」${fmtNum(t.limit)}${g.unit || ''}まで` : `${fmtNum(t.limit)}${g.unit || ''}まで`)),
+          h('span', { class: 'right' }, t.met ? h('span', { class: 'check-mark' }, '✓') : null),
+          quitButtons(g, hb, t))),
+        habits.map(({ hb, g, s }) => h('div', {
+          class: `habit-row${s.met ? ' met' : ''}`, style: `--c:${hb.color}`,
+          onclick: () => openRecord({ hobby_id: hb.id }),
+        },
+        h('span', { class: 'icon' }, hb.icon),
+        h('span', { class: 'name' }, hb.name, h('small', null, g.title)),
+        h('span', { class: 'right' },
+          s.met ? h('span', { class: 'check-mark' }, '✓') : null,
+          h('span', null, `${fmtNum(s.value)}/${fmtNum(s.target)}${s.unitLabel}`),
+          s.streak ? h('span', { class: 'pill fire' }, `🔥${s.streak}`) : null),
+        pbar(Math.min(1, s.value / s.target), hb.color))))
       : h('p', { class: 'hint' }, '習慣の目標（毎日30分など）を作ると、ここに今日の進み具合が出ます')));
 
   // 趣味ごとのカード
@@ -311,7 +353,7 @@ function renderHome() {
   const feed = [
     ...state.events.filter(e => (e.kind === 'goal_done' || e.kind === 'best') && e.day >= since)
       .map(e => ({ day: e.day, hb: hobbyById(e.hobby_id), icon: e.kind === 'best' ? '🏅' : '🎉', text: e.title })),
-    ...hobbies.flatMap(hb => hobbyBadges(recsOf(hb.id), habitGoalsOf(hb.id), today)
+    ...hobbies.flatMap(hb => hobbyBadges(recsOf(hb.id), goalsOf(hb.id), today)
       .filter(b => b.day >= since).map(b => ({ day: b.day, hb, icon: b.icon, text: b.label }))),
   ].filter(x => x.hb).sort((a, b) => b.day.localeCompare(a.day)).slice(0, 8);
   if (feed.length) {
@@ -338,7 +380,7 @@ function hobbyCard(hb, today) {
   const habits = habitGoalsOf(hb.id).map(g => habitStats(g, recs, today));
   const streak = Math.max(0, ...habits.map(s => s.streak));
   const weekMin = recs.filter(r => r.day >= weekStartOf(today)).reduce((s, r) => s + (r.minutes || 0), 0);
-  const goals = goalsOf(hb.id).filter(g => g.status === 'active' && g.kind !== 'habit')
+  const goals = goalsOf(hb.id).filter(g => g.status === 'active' && g.kind !== 'habit' && g.kind !== 'stage')
     .sort((a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999')).slice(0, 3);
   const nb = nextBadge(recs);
   return h('div', { class: 'card hobby-card', style: `--c:${hb.color}`, onclick: () => { location.hash = `#/hobby/${hb.id}`; } },
@@ -349,7 +391,8 @@ function hobbyCard(hb, today) {
     heatmap(hb, recs, isNarrow() ? 22 : 18, { small: true }),
     goals.map(g => {
       const { p } = goalInfo(g, recs, today);
-      const right = g.kind === 'total' ? `${fmtNum(p.value)}/${fmtNum(p.target)}${g.unit || ''}`
+      const right = g.kind === 'quit' ? `節約${fmtNum(p.saved)}${g.unit || ''}${p.price ? `・${fmtYen(p.yen)}` : ''}${p.zeroStreak ? `・🌿${p.zeroStreak}日` : ''}`
+        : g.kind === 'total' ? `${fmtNum(p.value)}/${fmtNum(p.target)}${g.unit || ''}`
         : g.kind === 'reach' ? `${p.value == null ? '-' : fmtNum(p.value)}→${fmtNum(p.target)}${g.unit || ''}`
         : g.due_date ? `〜${shortDay(g.due_date)}` : '';
       return h('div', { class: 'mini-goal' },
@@ -377,12 +420,26 @@ function renderHobby(id) {
     h('button', { onclick: () => openGoal(null, { hobby_id: id }) }, '＋ 目標'),
     h('button', { class: 'primary', onclick: () => openRecord({ hobby_id: id }) }, '＋ 記録')));
 
-  page.append(h('div', { class: 'stats' },
-    h('div', { class: 'stat' }, h('b', null, fmtMinutes(total)), h('span', null, '累計時間')),
-    h('div', { class: 'stat' }, h('b', null, `${new Set(recs.map(r => r.day)).size}日`), h('span', null, '記録した日')),
-    h('div', { class: 'stat' }, h('b', null, fmtMinutes(weekMin)), h('span', null, '今週')),
-    h('div', { class: 'stat' }, h('b', null, habits.length ? `${Math.max(...habits.map(s => s.best))}` : '-'), h('span', null, '最長連続')),
-    h('div', { class: 'stat' }, h('b', null, `${goals.filter(g => g.status === 'done').length}`), h('span', null, '達成した目標'))));
+  const stat = (v, l) => h('div', { class: 'stat' }, h('b', null, v), h('span', null, l));
+  const quitGoal = goals.find(g => g.kind === 'quit' && g.status === 'active');
+  if (quitGoal) {
+    // 減らす・やめるの趣味は、時間ではなく節約と連続を並べる
+    const q = goalProgress(quitGoal, recs, today);
+    const u = quitGoal.unit || '';
+    page.append(h('div', { class: 'stats' },
+      stat(`${fmtNum(q.saved)}${u}`, `節約した${u || '量'}`),
+      q.price ? stat(fmtYen(q.yen), '節約額') : null,
+      stat(`${q.streak}日`, '連続で守れた'),
+      stat(`${q.zeroStreak}日`, `連続で${u === '本' ? '吸わなかった' : 'ゼロ'}（最長${q.bestZero}日）`),
+      stat(`${new Set(recs.map(r => r.day)).size}日`, '記録した日')));
+  } else {
+    page.append(h('div', { class: 'stats' },
+      stat(fmtMinutes(total), '累計時間'),
+      stat(`${new Set(recs.map(r => r.day)).size}日`, '記録した日'),
+      stat(fmtMinutes(weekMin), '今週'),
+      stat(habits.length ? `${Math.max(...habits.map(s => s.best))}` : '-', '最長連続'),
+      stat(`${goals.filter(g => g.status === 'done').length}`, '達成した目標')));
+  }
 
   page.append(h('section', { class: 'card' }, heatmap(hb, recs, isNarrow() ? 22 : 40, { months: true })));
 
@@ -404,7 +461,7 @@ function renderHobby(id) {
 
   // バッジ
   // 取ったものは色付きで日付、まだのものは薄く「あと◯」。種類ごとの次の1つには進捗バー
-  const catalog = badgeCatalog(recs, habitGoalsOf(id), today);
+  const catalog = badgeCatalog(recs, goalsOf(id), today);
   const all = catalog.flatMap(c => c.items);
   page.append(h('section', null,
     h('div', { class: 'section-h' }, h('h2', null, 'バッジ'), h('span', { class: 'hint' }, `${all.filter(b => b.day).length}/${all.length} 獲得`)),
@@ -433,10 +490,42 @@ function renderHobby(id) {
   return page;
 }
 
+// 減らす・やめるの「今日」のボタン：達成（上限まで＝その本数で記録）／本数を入れる。記録済みなら内容と「直す」
+function quitButtons(g, hb, t) {
+  const unit = g.unit || '';
+  const stop = ev => ev.stopPropagation();
+  if (t.amount != null && !(g.passive_from && t.day >= g.passive_from && !recsOf(hb.id).some(r => r.day === t.day))) {
+    const rec = recsOf(hb.id).filter(r => r.day === t.day && r.amounts?.[g.id] != null).pop();
+    return h('div', { class: 'quit-btns', onclick: stop },
+      h('span', { class: t.met ? 'check-mark' : 'hint' }, t.met ? `✓ 今日は記録済み（${fmtNum(t.amount)}${unit}）` : `今日は ${fmtNum(t.amount)}${unit}（上限 ${fmtNum(t.limit)}${unit}）`),
+      rec ? h('button', { type: 'button', class: 'small', onclick: () => openRecord({ record: rec }) }, '直す') : null);
+  }
+  return h('div', { class: 'quit-btns', onclick: stop },
+    h('button', { type: 'button', class: 'primary small', onclick: () => quickQuit(g, hb, t.limit) },
+      t.limit === 0 ? '✓ 今日は0で達成' : `✓ 達成（${fmtNum(t.limit)}${unit}以内）`),
+    h('button', { type: 'button', class: 'small', onclick: () => openRecord({ hobby_id: hb.id }) }, `${unit || '量'}を入れる`));
+}
+
+// 「達成」は、今日の上限まで（=上限の量）で記録する。実際に少なかった日は「量を入れる」で
+async function quickQuit(g, hb, limit) {
+  const day = todayStr();
+  const before = snapshot(hb.id, day);
+  try {
+    const saved = await store.records.save({ hobby_id: hb.id, day, minutes: null, amounts: { [g.id]: limit }, mood: null, note: null, photo: null });
+    state.records.push(saved);
+    await afterRecord(saved, before);
+    render();
+  } catch (e) {
+    toast('保存できませんでした：' + e.message);
+  }
+}
+
 function goalCard(g, recs, today, hb, big) {
   const { p, nums, pills } = goalInfo(g, recs, today);
   const kids = state.goals.filter(k => k.parent_id === g.id);
-  const kidsDone = kids.filter(k => k.status === 'done').length;
+  // 段階は status ではなく「期間を最後まで守れたか」で数える
+  const kidsDone = g.kind === 'quit' ? (p.stageResults || []).filter(r => r.cleared).length : kids.filter(k => k.status === 'done').length;
+  const isQuit = g.kind === 'quit';
   const card = h('div', { class: `goal${big ? ' big' : ''} ${g.status}`, style: `--c:${hb.color}`, onclick: () => openGoal(g) },
     h('div', { class: 'top' },
       h('span', { class: 'kind', title: GOAL_KINDS[g.kind].label }, GOAL_KINDS[g.kind].icon),
@@ -448,10 +537,11 @@ function goalCard(g, recs, today, hb, big) {
       big && kids.some(k => k.status === 'active') ? h('button', {
         class: 'small', title: isFolded(g.id) ? '小目標を開く' : '小目標をたたむ',
         onclick: ev => { ev.stopPropagation(); toggleFold(g.id); },
-      }, `${isFolded(g.id) ? '▸' : '▾'} 小目標 ${kids.filter(k => k.status === 'active').length}`) : null,
-      big && g.status === 'active' ? h('button', { class: 'small', onclick: ev => { ev.stopPropagation(); openGoal(null, { hobby_id: g.hobby_id, parent_id: g.id }); } }, '＋小目標') : null),
+      }, `${isFolded(g.id) ? '▸' : '▾'} ${isQuit ? '段階' : '小目標'} ${kids.filter(k => k.status === 'active').length}`) : null,
+      big && g.status === 'active' ? h('button', { class: 'small', onclick: ev => { ev.stopPropagation(); openGoal(null, { hobby_id: g.hobby_id, parent_id: g.id }); } }, isQuit ? '＋段階' : '＋小目標') : null),
     g.kind !== 'check' ? pbar(p.pct, hb.color) : null,
-    h('div', { class: 'nums' }, nums, kids.length ? h('span', null, `小目標 ${kidsDone}/${kids.length} 達成`) : null, pills));
+    h('div', { class: 'nums' }, nums, kids.length ? h('span', null, isQuit ? `段階 ${kidsDone}/${kids.length} クリア` : `小目標 ${kidsDone}/${kids.length} 達成`) : null, pills),
+    isQuit && g.status === 'active' && !p.passive ? quitButtons(g, hb, p.today) : null);
   if (g.kind === 'reach') card.append(sparkline(g, p.points, hb.color) || '');
   return card;
 }
@@ -503,7 +593,7 @@ function timelineItems(hobbyId) {
       day: e.day, at: e.created_at || '', hb: hobbyById(e.hobby_id), icon: TL_ICONS[e.kind] || '・', title: e.title,
       detail: e.detail, reason: e.reason, big: e.kind === 'goal_done' || e.kind === 'best',
     })),
-    ...hobbies.flatMap(hb => hobbyBadges(recsOf(hb.id), goalsOf(hb.id).filter(g => g.kind === 'habit'), today)
+    ...hobbies.flatMap(hb => hobbyBadges(recsOf(hb.id), goalsOf(hb.id), today)
       .map(b => ({ day: b.day, at: '', hb, icon: b.icon, title: `バッジ「${b.label}」`, big: true }))),
   ];
   return items.filter(x => x.hb).sort((a, b) => b.day.localeCompare(a.day) || b.at.localeCompare(a.at));
@@ -597,7 +687,7 @@ function sumChart(from, to, hobbies) {
 
 function renderSummary() {
   const [from, to, label] = sumRange();
-  const s = summarize(state.hobbies, state.records, state.events, from, to);
+  const s = summarize(state.hobbies, state.records, state.events, from, to, state.goals, todayStr());
   const page = h('div', { class: 'page' });
   const unit = state.sum.unit;
   page.append(h('div', { class: 'period-bar' },
@@ -615,7 +705,7 @@ function renderSummary() {
     h('div', { class: 'stat' }, h('b', null, `${s.done}`), h('span', null, '達成した目標')),
     h('div', { class: 'stat' }, h('b', null, `${s.bests}`), h('span', null, '自己ベスト'))));
 
-  const activeRows = s.rows.filter(r => r.count || r.done.length);
+  const activeRows = s.rows.filter(r => r.count || r.done.length || r.quits.some(q => q.saved));
   page.append(sumChart(from, to, state.hobbies));
 
   if (activeRows.length) {
@@ -628,6 +718,7 @@ function renderSummary() {
     const photos = state.records.filter(x => x.hobby_id === r.hobby.id && x.day >= from && x.day <= to && x.photo).slice(-12);
     page.append(h('section', { class: 'card sum-hobby', style: `--c:${r.hobby.color}` },
       h('div', { class: 'head' }, h('span', null, r.hobby.icon), h('h3', null, r.hobby.name), h('span', { class: 'pill' }, fmtMinutes(r.minutes)), h('span', { class: 'pill' }, `${r.days}日`)),
+      r.quits.map(q => h('div', null, `🚭 ${q.goal.title}：節約 `, h('b', null, `${fmtNum(q.saved)}${q.goal.unit || ''}${q.yen ? `・${fmtYen(q.yen)}` : ''}`), `（守れた日 ${q.met}/${q.days}日）`)),
       r.moods.some(Boolean) ? h('div', { class: 'mood-dist' }, '気分', MOODS.map(([v, e]) => r.moods[5 - v] ? h('span', null, `${e}×${r.moods[5 - v]}`) : null)) : null,
       r.done.length ? h('div', null, r.done.map(e => h('div', null, `🎉 ${shortDay(e.day)} ${e.title}`))) : null,
       r.bests.length ? h('div', null, r.bests.map(e => h('div', null, `🏅 ${shortDay(e.day)} ${e.title}`))) : null,
@@ -636,7 +727,7 @@ function renderSummary() {
       r.notes.length ? h('div', { class: 'sum-notes' }, r.notes.slice(-5).reverse().map(x => h('div', null, `${shortDay(x.day)} ${moodEmoji(x.mood)} ${x.note}`))) : null,
       photos.length ? h('div', { class: 'photo-strip' }, photos.map(x => photoImg(x, r.hobby))) : null));
   }
-  const rest = s.rows.filter(r => !r.count && !r.done.length && !r.hobby.archived);
+  const rest = s.rows.filter(r => !r.count && !r.done.length && !r.quits.some(q => q.saved) && !r.hobby.archived);
   if (rest.length) page.append(h('p', { class: 'hint' }, `お休み：${rest.map(r => `${r.hobby.icon}${r.hobby.name}`).join('、')}`));
   if (!activeRows.length) page.append(h('p', { class: 'empty' }, 'この期間の記録はありません'));
   return page;
@@ -823,7 +914,7 @@ const collectItems = () => $$('.item-row', recordForm).map(row => ({
 })).filter(it => it.name);
 
 // その趣味の積み上げ・到達・量で数える習慣の目標ごとに、量や測定値の入力欄を出す
-const takesAmount = g => g.kind === 'total' || g.kind === 'reach' || (g.kind === 'habit' && g.metric === 'amount');
+const takesAmount = g => g.kind === 'total' || g.kind === 'reach' || g.kind === 'quit' || (g.kind === 'habit' && g.metric === 'amount');
 
 function renderRecordGoals() {
   const saved = rec.record?.hobby_id === rec.hobbyId ? rec.record.amounts || {} : {};
@@ -837,7 +928,10 @@ function renderRecordGoals() {
     && !((g._sumFrom || g._measureFrom) && amounts[g.id] == null));
   $('#record-goals').replaceChildren(...goals.map(g => {
     let hint;
-    if (g.kind === 'habit') {
+    if (g.kind === 'quit') {
+      const t = quitDay(g, g._stages || [], recs, day);
+      hint = `この日の量を入力・上限 ${fmtNum(t.limit)}${g.unit || ''}${t.stage ? `（「${t.stage.title}」）` : ''}・基準 ${fmtNum(Number(g.target))}${g.unit || ''}。ゼロの日は 0`;
+    } else if (g.kind === 'habit') {
       const s = habitStats(g, recs, day);
       hint = `やった分を入力・${g.period === 'week' ? 'この週' : 'この日'} ${fmtNum(s.value)}/${fmtNum(s.target)}${g.unit || ''}`;
     } else if (g.kind === 'total' && g.input_mode !== 'total') {
@@ -947,7 +1041,7 @@ $('#record-del').addEventListener('click', async () => {
 function snapshot(hobbyId, day) {
   const recs = recsOf(hobbyId);
   return {
-    badges: new Set(hobbyBadges(recs, habitGoalsOf(hobbyId), todayStr()).map(b => b.key)),
+    badges: new Set(hobbyBadges(recs, goalsOf(hobbyId), todayStr()).map(b => b.key)),
     habits: new Map(habitGoalsOf(hobbyId).map(g => [g.id, habitStats(g, recs, day).met])),
   };
 }
@@ -975,7 +1069,13 @@ async function afterRecord(r, before) {
     const s = habitStats(g, recs, r.day);
     if (s.met && !before.habits.get(g.id)) msgs.push(`✓「${g.title}」${g.period === 'week' ? '今週' : '今日'}のぶん達成${s.streak > 1 ? `（🔥${s.streak}${g.period === 'week' ? '週' : '日'}連続）` : ''}`);
   }
-  for (const b of hobbyBadges(recs, habitGoalsOf(r.hobby_id), todayStr())) {
+  for (const g of goalsOf(r.hobby_id).filter(g => g.kind === 'quit' && g.status === 'active')) {
+    if (r.amounts?.[g.id] == null) continue;
+    const t = quitDay(g, g._stages || [], recs, r.day);
+    const s = goalProgress(g, recs, todayStr());
+    if (t.met) msgs.push(`✓ ${t.stage ? `「${t.stage.title}」` : ''}守れた！節約 ${fmtNum(t.saved)}${g.unit || ''}${s.streak > 1 ? `（🔥${s.streak}日連続）` : ''}`);
+  }
+  for (const b of hobbyBadges(recs, goalsOf(r.hobby_id), todayStr())) {
     if (!before.badges.has(b.key)) msgs.push(`${b.icon} バッジ「${b.label}」`);
   }
   if (msgs.length) celebrate(msgs, hobbyById(r.hobby_id)?.color);
@@ -1037,11 +1137,16 @@ const KIND_HINTS = {
   total: '期限までに数を積み上げる（例：単語2000個、12冊）。ペース予測が出ます',
   reach: '測った値をそこまで持っていく（例：体重70kg、TOEIC800点）。推移と自己ベストが出ます',
   check: 'やったら達成（例：問題集1周、試験合格）',
+  quit: '減らす・やめる（例：禁煙、禁酒）。何本減らせたか・節約額・やめられた連続日数が出ます',
+  stage: '減らす・やめるの段階。この期間の1日の上限を決めます',
 };
 
 function openGoal(goal, { hobby_id = null, parent_id = null } = {}) {
   const hobbyId = goal?.hobby_id || hobby_id;
-  goalEdit = { goal, hobbyId, kind: goal?.kind || 'habit' };
+  // 減らす・やめるの下に足す小目標は「段階」
+  const parent = state.goals.find(x => x.id === (goal ? goal.parent_id : parent_id));
+  const kind = goal?.kind || (parent?.kind === 'quit' ? 'stage' : 'habit');
+  goalEdit = { goal, hobbyId, kind, parent };
   const hb = hobbyById(hobbyId);
   $('#goal-title-h').textContent = `${hb.icon} ${hb.name}：${goal ? '目標を編集' : '目標を追加'}`;
   const f = goalForm;
@@ -1063,7 +1168,15 @@ function openGoal(goal, { hobby_id = null, parent_id = null } = {}) {
   f.reach_target.value = goal?.kind === 'reach' ? goal.target : '';
   f.reach_unit.value = goal?.kind === 'reach' ? goal.unit || '' : '';
   f.direction.value = goal?.direction || 'up';
-  f.start_date.value = goal?.start_date || todayStr();
+  f.quit_base.value = goal?.kind === 'quit' ? goal.target : '';
+  f.quit_unit.value = goal?.kind === 'quit' ? goal.unit || '' : '本';
+  f.unit_price.value = goal?.unit_price ?? '';
+  f.passive_from.value = goal?.passive_from || '';
+  f.stage_limit.value = goal?.kind === 'stage' ? goal.target : '';
+  $('#stage-unit').textContent = parent?.unit || '';
+  // 新しい段階は、前の段階の次の日から始まるようにしておく
+  const lastStage = kind === 'stage' && !goal ? (parent?._stages || []).at(-1) : null;
+  f.start_date.value = goal?.start_date || (lastStage?.due_date ? addDays(lastStage.due_date, 1) : todayStr());
   f.due_date.value = goal?.due_date || '';
   f.reason.value = '';
   $('#reason-field').hidden = !goal;
@@ -1079,7 +1192,10 @@ function setKind(kind) {
   $$('#goal-kinds button').forEach(b => b.classList.toggle('on', b.dataset.kind === kind));
   $$('.kind-fields', goalForm).forEach(d => d.classList.toggle('on', d.dataset.for === kind));
   $('#kind-hint').textContent = KIND_HINTS[kind];
-  $('#due-field').hidden = kind === 'habit';
+  $('#due-field').hidden = kind === 'habit' || kind === 'quit';
+  // 段階は「減らす・やめる」の下にだけ作るので、種類と大目標は選ばせない
+  $('#goal-kinds').hidden = kind === 'stage';
+  goalForm.parent_id.closest('.field').hidden = kind === 'stage';
   updateHabitUnit();
 }
 $$('#goal-kinds button').forEach(b => { b.onclick = () => setKind(b.dataset.kind); });
@@ -1109,7 +1225,8 @@ function describeChanges(a, b) {
   const fmt = (k, g) => {
     const v = g[k];
     if (v == null || v === '') return 'なし';
-    if (k === 'due_date' || k === 'start_date') return shortDay(v);
+    if (k === 'due_date' || k === 'start_date' || k === 'passive_from') return shortDay(v);
+    if (k === 'unit_price') return `${fmtNum(Number(v))}円`;
     if (k === 'target' || k === 'start_value') return `${fmtNum(Number(v))}${unitOf(g)}`;
     if (k === 'period') return v === 'week' ? '毎週' : '毎日';
     if (k === 'metric') return v === 'days' ? '日数' : '時間';
@@ -1119,7 +1236,7 @@ function describeChanges(a, b) {
     if (k === 'parent_id') return state.goals.find(x => x.id === v)?.title || 'なし';
     return String(v);
   };
-  const LABELS = { title: '名前', kind: '種類', target: '目標', unit: '単位', period: '頻度', metric: '数え方', input_mode: '入れ方', direction: '方向', start_value: 'はじめ', start_date: '開始日', due_date: '期限', parent_id: '大目標' };
+  const LABELS = { title: '名前', kind: '種類', target: '目標', unit: '単位', period: '頻度', metric: '数え方', input_mode: '入れ方', direction: '方向', start_value: 'はじめ', start_date: '開始日', due_date: '期限', parent_id: '大目標', unit_price: '値段', passive_from: '放っておく開始' };
   return Object.keys(LABELS).filter(k => String(a[k] ?? '') !== String(b[k] ?? '') && !(k === 'unit' && a.kind !== b.kind))
     .map(k => `${LABELS[k]} ${fmt(k, a)} → ${fmt(k, b)}`).join(' / ');
 }
@@ -1144,8 +1261,13 @@ goalForm.addEventListener('submit', async ev => {
   }
   if (kind === 'total') Object.assign(row, { target: num(f.total_target.value), unit: f.total_unit.value.trim() || null, input_mode: f.input_mode.value });
   if (kind === 'reach') Object.assign(row, { target: num(f.reach_target.value), unit: f.reach_unit.value.trim() || null, direction: f.direction.value, start_value: num(f.start_value.value) });
+  if (kind === 'quit') {
+    Object.assign(row, { target: num(f.quit_base.value), unit: f.quit_unit.value.trim() || null, unit_price: num(f.unit_price.value), passive_from: f.passive_from.value || null });
+  }
+  if (kind === 'stage') Object.assign(row, { target: num(f.stage_limit.value), unit: goalEdit.parent?.unit || null, parent_id: goalEdit.parent?.id || row.parent_id });
   if (!row.title) { msg.textContent = '目標の名前を入れてください'; return; }
-  if (kind !== 'check' && !(row.target > 0 || (kind === 'reach' && row.target != null))) { msg.textContent = '目標の数値を入れてください'; return; }
+  const targetOk = kind === 'check' || row.target > 0 || ((kind === 'reach' || kind === 'stage') && row.target != null && row.target >= 0);
+  if (!targetOk) { msg.textContent = kind === 'stage' ? '1日の上限を入れてください（0も可）' : '目標の数値を入れてください'; return; }
   if (!row.start_date) { msg.textContent = '開始日を入れてください'; return; }
   try {
     const prev = goalEdit.goal ? { ...goalEdit.goal } : null;

@@ -180,6 +180,10 @@ input[type=color] { padding: 2px; width: 36px; height: 34px; flex: none; }
 .habit-row.met { opacity: .85; }
 .habit-row .icon { font-size: 22px; grid-row: span 2; }
 .check-mark { color: var(--accent); font-weight: 700; }
+.not-yet { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+.not-yet button { border-radius: 999px; border-color: color-mix(in srgb, var(--c) 50%, var(--line-strong)); background: color-mix(in srgb, var(--c) 10%, var(--bg)); }
+.quit-btns { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.goal .quit-btns { grid-column: auto; }
 
 .hobby-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
 .hobby-card { display: grid; gap: 10px; cursor: pointer; border-top: 4px solid var(--c); }
