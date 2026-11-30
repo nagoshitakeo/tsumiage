@@ -1093,7 +1093,9 @@ function bindStatic() {
   if (location.search.includes('demo')) $('[data-act=timeboxing]').href += '?demo';
 
   $$('[data-close]').forEach(b => { b.onclick = () => b.closest('dialog').close(); });
-  $$('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
+  // ダイアログは外側をクリックしても閉じない（入力中のミス閉じを防ぐ。閉じるのはボタンか Esc）
+  // 写真の拡大表示だけは失うものがないので、どこを押しても閉じる
+  $('#photo-dlg').addEventListener('click', () => $('#photo-dlg').close());
 
   // 別の端末で入れた記録を、画面に戻ってきたときに反映する
   document.addEventListener('visibilitychange', async () => {
