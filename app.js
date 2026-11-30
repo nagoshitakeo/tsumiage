@@ -414,7 +414,8 @@ function recordItem(r, hb) {
   const amts = Object.entries(r.amounts || {}).map(([gid, v]) => {
     const g = state.goals.find(x => x.id === gid);
     if (!g) return null;
-    const sign = g.kind === 'total' && g.input_mode !== 'total' ? '+' : '';
+    const adds = (g.kind === 'total' && g.input_mode !== 'total') || g.kind === 'habit';
+    const sign = adds ? '+' : '';
     return h('span', { class: 'pill' }, `${g.title}：${sign}${fmtNum(Number(v))}${g.unit || ''}`);
   });
   return h('div', { class: 'rec', onclick: () => openRecord({ record: r }) },
@@ -651,6 +652,7 @@ function openRecord({ record = null, hobby_id = null } = {}) {
   rec.getMood = renderStamps($('#record-moods'), record?.mood);
   $('#minute-quick').replaceChildren(...[15, 30, 45, 60, 90].map(m => h('button', { type: 'button', onclick: () => { recordForm.minutes.value = m; } }, `${m}`)));
   renderRecordHobbies();
+  $('#record-goals').replaceChildren(); // 前回開いたときの入力を持ち越さない
   renderRecordGoals();
   showPhotoPreview();
   openDialog(recordDlg);
@@ -664,14 +666,23 @@ function renderRecordHobbies() {
   }, `${hb.icon} ${hb.name}`)));
 }
 
-// その趣味の積み上げ・到達の目標ごとに、量や測定値の入力欄を出す
+// その趣味の積み上げ・到達・量で数える習慣の目標ごとに、量や測定値の入力欄を出す
+const takesAmount = g => g.kind === 'total' || g.kind === 'reach' || (g.kind === 'habit' && g.metric === 'amount');
+
 function renderRecordGoals() {
-  const amounts = rec.record?.hobby_id === rec.hobbyId ? rec.record.amounts || {} : {};
+  const saved = rec.record?.hobby_id === rec.hobbyId ? rec.record.amounts || {} : {};
+  // 日付を変えて描き直すときは、入力途中の値を残す
+  const typed = Object.fromEntries($$('[data-goal]', recordForm).map(i => [i.dataset.goal, i.value]));
+  const amounts = { ...saved, ...typed };
   const recs = recsOf(rec.hobbyId).filter(r => r.id !== rec.record?.id);
-  const goals = goalsOf(rec.hobbyId).filter(g => (g.kind === 'total' || g.kind === 'reach') && (g.status === 'active' || amounts[g.id] != null));
+  const day = recordForm.day.value || todayStr();
+  const goals = goalsOf(rec.hobbyId).filter(g => takesAmount(g) && (g.status === 'active' || amounts[g.id] != null));
   $('#record-goals').replaceChildren(...goals.map(g => {
     let hint;
-    if (g.kind === 'total' && g.input_mode !== 'total') {
+    if (g.kind === 'habit') {
+      const s = habitStats(g, recs, day);
+      hint = `やった分を入力・${g.period === 'week' ? 'この週' : 'この日'} ${fmtNum(s.value)}/${fmtNum(s.target)}${g.unit || ''}`;
+    } else if (g.kind === 'total' && g.input_mode !== 'total') {
       const p = goalProgress(g, recs, todayStr());
       hint = `やった分を入力・いま ${fmtNum(p.value)}/${fmtNum(p.target)}${g.unit || ''}`;
     } else if (g.kind === 'total') {
@@ -695,6 +706,8 @@ function showPhotoPreview() {
   if (rec.photoBlob) img.src = URL.createObjectURL(rec.photoBlob);
   else if (rec.photoPath) { img.removeAttribute('src'); img.dataset.photo = rec.photoPath; hydratePhotos(img.parentNode); }
 }
+
+recordForm.day.addEventListener('change', () => renderRecordGoals());
 
 $('#photo-input').addEventListener('change', async ev => {
   const file = ev.target.files[0];
@@ -856,7 +869,7 @@ const goalForm = $('#goal-form');
 let goalEdit = null; // { goal, hobbyId, kind }
 
 const KIND_HINTS = {
-  habit: '続けること（例：毎日30分、週3日）。連続日数・今週の達成が出ます',
+  habit: '続けること（例：毎日30分、週3日、毎日5000歩）。連続日数・今週の達成が出ます',
   total: '期限までに数を積み上げる（例：単語2000個、12冊）。ペース予測が出ます',
   reach: '測った値をそこまで持っていく（例：体重70kg、TOEIC800点）。推移と自己ベストが出ます',
   check: 'やったら達成（例：問題集1周、試験合格）',
@@ -878,6 +891,7 @@ function openGoal(goal, { hobby_id = null, parent_id = null } = {}) {
   f.period.value = goal?.period || 'day';
   f.metric.value = goal?.metric || 'minutes';
   f.habit_target.value = goal?.kind === 'habit' ? goal.target : 30;
+  f.habit_unit.value = goal?.kind === 'habit' ? goal.unit || '' : '';
   f.total_target.value = goal?.kind === 'total' ? goal.target : '';
   f.total_unit.value = goal?.kind === 'total' ? goal.unit || '' : '';
   f.input_mode.value = goal?.input_mode || 'add';
@@ -905,7 +919,13 @@ function setKind(kind) {
   updateHabitUnit();
 }
 $$('#goal-kinds button').forEach(b => { b.onclick = () => setKind(b.dataset.kind); });
-const updateHabitUnit = () => { $('#habit-unit').textContent = goalForm.metric.value === 'days' ? '日' : '分'; };
+// 量で数えるときだけ単位を自分で入れる
+const updateHabitUnit = () => {
+  const m = goalForm.metric.value;
+  $('#habit-unit').hidden = m === 'amount';
+  goalForm.habit_unit.hidden = m !== 'amount';
+  $('#habit-unit').textContent = m === 'days' ? '日' : '分';
+};
 goalForm.metric.addEventListener('change', updateHabitUnit);
 
 function renderGoalStatus() {
@@ -921,7 +941,7 @@ function renderGoalStatus() {
 
 // 変更点を「目標 5000回 → 3000回」のような文にする
 function describeChanges(a, b) {
-  const unitOf = g => g.unit || (g.kind === 'habit' ? (g.metric === 'days' ? '日' : '分') : '');
+  const unitOf = g => g.unit || (g.kind === 'habit' ? (g.metric === 'days' ? '日' : g.metric === 'amount' ? '' : '分') : '');
   const fmt = (k, g) => {
     const v = g[k];
     if (v == null || v === '') return 'なし';
@@ -954,7 +974,10 @@ goalForm.addEventListener('submit', async ev => {
     status: goalEdit.goal?.status || 'active', done_at: goalEdit.goal?.done_at || null,
     sort_order: goalEdit.goal?.sort_order ?? state.goals.length,
   };
-  if (kind === 'habit') Object.assign(row, { period: f.period.value, metric: f.metric.value, target: num(f.habit_target.value) });
+  if (kind === 'habit') {
+    Object.assign(row, { period: f.period.value, metric: f.metric.value, target: num(f.habit_target.value) });
+    if (row.metric === 'amount') row.unit = f.habit_unit.value.trim() || null;
+  }
   if (kind === 'total') Object.assign(row, { target: num(f.total_target.value), unit: f.total_unit.value.trim() || null, input_mode: f.input_mode.value });
   if (kind === 'reach') Object.assign(row, { target: num(f.reach_target.value), unit: f.reach_unit.value.trim() || null, direction: f.direction.value, start_value: num(f.start_value.value) });
   if (!row.title) { msg.textContent = '目標の名前を入れてください'; return; }

@@ -23,7 +23,7 @@ create table if not exists public.hobby_goals (
   title       text not null check (char_length(title) between 1 and 40),
   kind        text not null check (kind in ('habit', 'total', 'reach', 'check')),
   period      text check (period in ('day', 'week')),        -- 習慣：毎日／毎週
-  metric      text check (metric in ('minutes', 'days')),    -- 習慣：時間で数える／日数で数える
+  metric      text,                                          -- 習慣：minutes 時間／days 日数／amount 量（歩・回など。単位は unit）
   target      numeric,                                       -- 目標値
   unit        text check (char_length(unit) <= 10),          -- 単位（個・冊・kg など）
   input_mode  text check (input_mode in ('add', 'total')),   -- 積み上げ：足す／今の合計を入れる
@@ -36,6 +36,10 @@ create table if not exists public.hobby_goals (
   sort_order  int  not null default 0,
   created_at  timestamptz not null default now()
 );
+
+-- 習慣の数え方に「量」を追加（毎日5000歩など）。既存のテーブルにも効くよう、決まりを作り直す
+alter table public.hobby_goals drop constraint if exists hobby_goals_metric_check;
+alter table public.hobby_goals add constraint hobby_goals_metric_check check (metric in ('minutes', 'days', 'amount'));
 
 -- 記録（amounts は {目標ID: 量や測定値}）
 create table if not exists public.hobby_records (

@@ -203,6 +203,19 @@ export async function buildSeed(today) {
     });
   }
 
+  // ---------- ウォーキング（量で数える習慣） ----------
+  const walk = hobby('ウォーキング', '🚶', '#0ea5e9');
+  const steps = goal(walk, { title: '毎日最低5000歩', kind: 'habit', period: 'day', metric: 'amount', target: 5000, unit: '歩', start_date: addDays(start, 50) });
+  const weekSteps = goal(walk, { title: '毎週最低40000歩', kind: 'habit', period: 'week', metric: 'amount', target: 40000, unit: '歩', start_date: addDays(start, 50) });
+  for (let i = 50; i < 100; i++) {
+    const day = addDays(start, i);
+    const n = i === 99 ? 3200 : Math.round((3500 + rand() * 5000) / 100) * 100;
+    record(walk, day, {
+      amounts: { [steps.id]: n, [weekSteps.id]: n }, mood: rand() < 0.2 ? mood(0.7) : null,
+      note: rand() < 0.08 ? pickOne(['一駅手前で降りた', '雨で全然歩けず', '昼休みに散歩']) : null,
+    });
+  }
+
   // チェック型の達成（文法問題集は5日前に1周）
   Object.assign(grammar, { status: 'done', done_at: addDays(today, -5) });
   event(eng, grammar, 'goal_done', `「${grammar.title}」を達成`, addDays(today, -5));

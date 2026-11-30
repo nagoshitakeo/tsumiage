@@ -55,12 +55,18 @@ export function habitStats(goal, recs, today) {
   for (const r of recs) {
     if (r.day < goal.start_date || r.day > today) continue;
     const k = periodKey(goal, r.day);
-    const e = map.get(k) || { minutes: 0, days: new Set() };
+    const e = map.get(k) || { minutes: 0, amount: 0, days: new Set() };
     e.minutes += r.minutes || 0;
+    e.amount += Number(r.amounts?.[goal.id]) || 0;
     e.days.add(r.day);
     map.set(k, e);
   }
-  const val = k => { const e = map.get(k); return !e ? 0 : goal.metric === 'days' ? e.days.size : e.minutes; };
+  // 数え方：minutes（時間）／ days（やった日数）／ amount（歩・回などの量の合計）
+  const val = k => {
+    const e = map.get(k);
+    if (!e) return 0;
+    return goal.metric === 'days' ? e.days.size : goal.metric === 'amount' ? e.amount : e.minutes;
+  };
   const met = k => val(k) >= goal.target;
   const step = periodStep(goal);
   const first = periodKey(goal, goal.start_date);
@@ -93,7 +99,7 @@ export function habitStats(goal, recs, today) {
       if (met(d)) weekMet++;
     }
   }
-  return { value: val(cur), target: goal.target, met: met(cur), streak, best, weekMet, weekDays, streakBadges, unitLabel: goal.metric === 'days' ? '日' : '分' };
+  return { value: val(cur), target: goal.target, met: met(cur), streak, best, weekMet, weekDays, streakBadges, unitLabel: goal.metric === 'days' ? '日' : goal.metric === 'amount' ? goal.unit || '' : '分' };
 }
 
 // 記録のうち、その目標の量・測定値が入っているもの（日付順）
