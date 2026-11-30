@@ -1,6 +1,6 @@
 // データの読み書き。Supabase とローカル（デモ）の2実装を同じ形で提供する。
 
-const HOBBY_FIELDS = ['name', 'icon', 'color', 'sort_order', 'archived'];
+const HOBBY_FIELDS = ['name', 'icon', 'color', 'sort_order', 'archived', 'heat_basis'];
 const GOAL_FIELDS = ['hobby_id', 'parent_id', 'title', 'kind', 'period', 'metric', 'target', 'unit', 'input_mode',
   'direction', 'start_value', 'start_date', 'due_date', 'status', 'done_at', 'sort_order'];
 const RECORD_FIELDS = ['hobby_id', 'day', 'minutes', 'amounts', 'mood', 'note', 'photo'];

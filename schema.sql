@@ -13,6 +13,9 @@ create table if not exists public.hobbies (
   created_at  timestamptz not null default now()
 );
 
+-- カレンダーの濃さの基準：auto（記録している量すべての平均）／minutes（時間）／u:単位（その量だけ）
+alter table public.hobbies add column if not exists heat_basis text not null default 'auto';
+
 -- 目標（parent_id があれば大目標の下の小目標）
 --   kind: habit（習慣）/ total（積み上げ）/ reach（到達）/ check（チェック）
 create table if not exists public.hobby_goals (

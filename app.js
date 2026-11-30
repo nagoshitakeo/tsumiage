@@ -3,7 +3,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import {
   addDays, diffDays, todayStr, dayLabel, shortDay, weekStartOf, monthStartOf, monthEndOf, parseDay, fmtDay,
   fmtMinutes, fmtNum, MOODS, moodEmoji, GOAL_KINDS, habitStats, goalProgress, reachStats, isReached, isBetter,
-  hobbyBadges, nextBadge, badgeCatalog, summarize, activityByDay, insights, fmtRate, linkSumGoals,
+  hobbyBadges, nextBadge, badgeCatalog, summarize, insights, fmtRate, linkSumGoals, heatLevels, heatMetrics,
 } from './logic.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -188,9 +188,25 @@ function sparkline(g, points, color) {
 }
 
 // カレンダーの塗りつぶし（weeks 週ぶん）
-function heatmap(recs, color, weeks, { small = false, months = false } = {}) {
+function heatmap(hb, recs, weeks, { small = false, months = false } = {}) {
   const today = todayStr();
-  const act = activityByDay(recs);
+  const color = hb.color;
+  const goals = goalsOf(hb.id);
+  const basis = hb.heat_basis || 'auto';
+  const levels = heatLevels(goals, recs, basis);
+  const metrics = heatMetrics(goals, recs);
+  // マウスを乗せたときに、その日の時間と量を出す
+  const tip = day => {
+    const rs = recs.filter(r => r.day === day);
+    if (!rs.length) return `${dayLabel(day)} -`;
+    const parts = metrics.map(m => {
+      const v = m.goalIds
+        ? Math.max(0, ...m.goalIds.map(id => rs.reduce((s, r) => s + (Number(r.amounts?.[id]) || 0), 0)))
+        : rs.reduce((s, r) => s + (r.minutes || 0), 0);
+      return v ? (m.goalIds ? `${fmtNum(v)}${m.label}` : fmtMinutes(v)) : null;
+    }).filter(Boolean);
+    return `${dayLabel(day)} ${parts.join('・') || `${rs.length}件`}`;
+  };
   const first = addDays(weekStartOf(today), -7 * (weeks - 1));
   const cells = [];
   const monthLabels = [];
@@ -202,18 +218,35 @@ function heatmap(recs, color, weeks, { small = false, months = false } = {}) {
     prevMonth = m;
     for (let d = 0; d < 7; d++) {
       const day = addDays(ws, d);
-      const a = act.get(day);
-      const level = !a ? 0 : a.minutes === 0 ? 1 : a.minutes <= 20 ? 1 : a.minutes <= 40 ? 2 : a.minutes <= 60 ? 3 : 4;
       cells.push(h('i', {
-        'data-l': level, class: [day > today && 'future', day === today && 'today'].filter(Boolean).join(' ') || null,
-        title: `${dayLabel(day)} ${a ? (a.minutes ? fmtMinutes(a.minutes) : `${a.count}件`) : '-'}`,
+        'data-l': levels.get(day) || 0, class: [day > today && 'future', day === today && 'today'].filter(Boolean).join(' ') || null,
+        title: day <= today ? tip(day) : null,
       }));
     }
   }
   const grid = h('div', { class: `heat${small ? ' small' : ''}`, style: `--c:${color}` }, cells);
   if (!months) return grid;
-  const legend = h('div', { class: 'heat-legend' }, '少', [0, 1, 2, 3, 4].map(l => h('i', { style: `background:${l ? `color-mix(in srgb, ${color} ${[0, 30, 55, 80, 100][l]}%, var(--heat0))` : 'var(--heat0)'}` })), '多');
+  // 濃さの基準を選ぶ（趣味ごとに保存）
+  const opts = [
+    ['auto', `自動（${metrics.map(m => m.label).join('・') || '記録した量'}の平均）`],
+    ['minutes', '時間（20・40・60分で区切る）'],
+    ...metrics.filter(m => m.goalIds).map(m => [m.key, `${m.label}だけ`]),
+  ];
+  if (!opts.some(([v]) => v === basis)) opts.push([basis, '（今はない量）']);
+  const select = h('select', { class: 'heat-basis', onchange: ev => saveHeatBasis(hb, ev.target.value) },
+    opts.map(([v, l]) => h('option', { value: v, selected: v === basis }, l)));
+  const legend = h('div', { class: 'heat-legend' }, '少', [0, 1, 2, 3, 4].map(l => h('i', { style: `background:${l ? `color-mix(in srgb, ${color} ${[0, 30, 55, 80, 100][l]}%, var(--heat0))` : 'var(--heat0)'}` })), '多',
+    h('span', { class: 'spacer' }), h('label', { class: 'hint' }, '濃さの基準 ', select));
   return h('div', { class: 'heat-wrap' }, h('div', { class: 'heat-months', style: `--cell:${small ? 9 : 11}px` }, monthLabels), grid, legend);
+}
+
+async function saveHeatBasis(hb, basis) {
+  try {
+    Object.assign(hb, await store.hobbies.save({ ...hb, heat_basis: basis }));
+  } catch (e) {
+    toast('保存できませんでした：' + e.message);
+  }
+  render();
 }
 
 // ---------- ホーム ----------
@@ -311,7 +344,7 @@ function hobbyCard(hb, today) {
       h('span', { class: 'icon' }, hb.icon), h('h3', null, hb.name),
       streak ? h('span', { class: 'pill fire' }, `🔥 ${streak}`) : null,
       h('span', { class: 'pill' }, `今週 ${fmtMinutes(weekMin)}`)),
-    heatmap(recs, hb.color, isNarrow() ? 22 : 18, { small: true }),
+    heatmap(hb, recs, isNarrow() ? 22 : 18, { small: true }),
     goals.map(g => {
       const { p } = goalInfo(g, recs, today);
       const right = g.kind === 'total' ? `${fmtNum(p.value)}/${fmtNum(p.target)}${g.unit || ''}`
@@ -349,7 +382,7 @@ function renderHobby(id) {
     h('div', { class: 'stat' }, h('b', null, habits.length ? `${Math.max(...habits.map(s => s.best))}` : '-'), h('span', null, '最長連続')),
     h('div', { class: 'stat' }, h('b', null, `${goals.filter(g => g.status === 'done').length}`), h('span', null, '達成した目標'))));
 
-  page.append(h('section', { class: 'card' }, heatmap(recs, hb.color, isNarrow() ? 22 : 40, { months: true })));
+  page.append(h('section', { class: 'card' }, heatmap(hb, recs, isNarrow() ? 22 : 40, { months: true })));
 
   // 目標（進行中は大目標→小目標の入れ子、終わったものは折りたたみ）
   const active = goals.filter(g => g.status === 'active');

@@ -355,6 +355,62 @@ export function summarize(hobbies, records, events, from, to) {
   };
 }
 
+// ---------- カレンダーの濃さ ----------
+// その趣味で「どれだけやったか」を表す量の種類。時間と、量を足していく目標の単位ごと（同じ単位は1つにまとめる）
+// 測定値（到達）や「今の合計を入れる」積み上げは、その日の頑張りの量ではないので入れない
+export function heatMetrics(goals, recs) {
+  const metrics = [];
+  if (recs.some(r => r.minutes > 0)) metrics.push({ key: 'min', label: '時間', goalIds: null });
+  const byUnit = new Map();
+  for (const g of goals) {
+    const adds = (g.kind === 'total' && g.input_mode !== 'total' && !g._sumFrom) || (g.kind === 'habit' && g.metric === 'amount');
+    if (!adds) continue;
+    const unit = g.unit || g.title;
+    if (!byUnit.has(unit)) byUnit.set(unit, []);
+    byUnit.get(unit).push(g.id);
+  }
+  for (const [unit, goalIds] of byUnit) {
+    if (recs.some(r => goalIds.some(id => Number(r.amounts?.[id]) > 0))) metrics.push({ key: `u:${unit}`, label: unit, goalIds });
+  }
+  return metrics;
+}
+
+// 日ごとの濃さ（0〜4）。basis: 'auto'（全部の平均）／'minutes'（時間の固定の区切り）／'u:単位'（その量だけ）
+export function heatLevels(goals, recs, basis = 'auto') {
+  const act = activityByDay(recs);
+  const levels = new Map();
+  if (basis === 'minutes') {
+    for (const [day, a] of act) levels.set(day, a.minutes === 0 ? 1 : a.minutes <= 20 ? 1 : a.minutes <= 40 ? 2 : a.minutes <= 60 ? 3 : 4);
+    return levels;
+  }
+  let metrics = heatMetrics(goals, recs);
+  if (basis !== 'auto') metrics = metrics.filter(m => m.key === basis);
+  // 種類ごとの日ごとの量。同じ日の記録は合計し、同じ単位の目標が複数あれば（毎日の歩数と毎週の歩数など）大きいほうを採る
+  const daily = metrics.map(m => {
+    const sums = new Map(); // `${day}|${目標ID}` → その日の合計
+    for (const r of recs) {
+      for (const id of m.goalIds || ['min']) {
+        const v = id === 'min' ? r.minutes || 0 : Number(r.amounts?.[id]) || 0;
+        if (v) sums.set(`${r.day}|${id}`, (sums.get(`${r.day}|${id}`) || 0) + v);
+      }
+    }
+    const byDay = new Map();
+    for (const [k, v] of sums) { const day = k.split('|')[0]; byDay.set(day, Math.max(byDay.get(day) || 0, v)); }
+    return byDay;
+  });
+  // 種類ごとの「ふだんの量」＝記録した日の量の上位25%の境目
+  const refs = daily.map(per => {
+    const vals = [...per.values()].sort((a, b) => a - b);
+    return vals.length ? vals[Math.floor((vals.length - 1) * 0.75)] || vals[vals.length - 1] : 1;
+  });
+  for (const day of act.keys()) {
+    if (!metrics.length) { levels.set(day, 1); continue; }
+    const score = daily.reduce((s, per, i) => s + Math.min(1, (per.get(day) || 0) / refs[i]), 0) / metrics.length;
+    levels.set(day, Math.max(1, Math.min(4, Math.ceil(score * 4))));
+  }
+  return levels;
+}
+
 // 日ごとの合計時間と記録件数（カレンダーの塗りつぶし用。時間なしの記録も「やった日」に数える）
 export function activityByDay(recs) {
   const m = new Map();
