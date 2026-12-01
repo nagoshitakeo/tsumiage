@@ -271,23 +271,6 @@ export function trophies({ hobbies, goals, records, today }) {
         reach: n => cumDay(redo.map(it => ({ day: it.day, v: Number(it.value) || 0 })), n),
       });
     }
-    // 冊数（単位「冊」の習慣：月2冊）
-    for (const g of gs.filter(g => g.kind === 'habit' && g.unit === '冊')) {
-      const pts = sumBy(recs, r => r.amounts?.[g.id]);
-      // その月のそこまでの冊数（月が変わったら0から）
-      const monthRun = [];
-      let month = '', sum = 0;
-      for (const p of [...pts].sort((a, b) => a.day.localeCompare(b.day))) {
-        sum = p.day.slice(0, 7) === month ? sum + p.v : p.v;
-        month = p.day.slice(0, 7);
-        monthRun.push({ day: p.day, v: sum });
-      }
-      group(out, {
-        key: `binge${g.id}`, hobby: h.id, icon: '📚', title: '積読崩し', hint: 'ひと月にたくさん',
-        steps: [[3, '積読崩し'], [5, '一気読み']],
-        reach: n => maxDay(monthRun, n),
-      });
-    }
     // 並行読書：同じ週に2冊以上の本（内訳の名前）
     if (gs.some(g => g.unit === '冊')) {
       const weeks = new Map();
@@ -353,7 +336,7 @@ const TOTAL_WORDS = ['積み上げ開始', 'ひと山越え', '大台', '金字�
 // 単位ごとの、名前つきの節目（[数, 名前]）。この単位の指標の累計はこれを使う
 const NAMED_TOTALS = {
   '歩': [[60000, 'フルマラソン（42km）'], [143000, 'ウルトラマラソン（100km）'], [285000, '東京→静岡（200km）'], [500000, '東京→名古屋（350km）'],
-    [715000, '東京→大阪（500km）'], [1000000, '百万歩'], [1570000, '東京→福岡（1100km）'], [2000000, '東京→鹿児島（1400km）'], [3000000, '三百万歩'], [3600000, '日本縦断（2500km）']],
+    [715000, '東京→大阪（500km）'], [1000000, '百万歩'], [1570000, '東京→福岡（1100km）'], [2000000, '東京→鹿児島（1400km）'], [3000000, '三百万歩'], [3600000, '日本縦断（2500km）'], [5000000, '五百万歩'], [6600000, '東京→バンコク（4600km）']],
   'rep': [[100, '百回の汗'], [500, '五百の腕'], [1000, '千本ノック'], [3000, '三千世界'], [5000, '鉄の意志'], [10000, '一万回の鍛錬'], [20000, '二万回の鍛錬'], [30000, '三万の頂'], [36000, '鋼の肉体']],
   '冊': [[1, '1冊読了'], [3, '三冊の山'], [5, '本の虫'], [10, '十冊の棚'], [15, '読書家'], [20, '小さな図書館'], [24, '年24冊の書斎']],
   '話': [[10, '常連リスナー'], [30, 'ヘビーリスナー'], [50, '耳が慣れてきた'], [100, '百話の耳'], [180, '英語耳'], [365, '一年分の会話']],
@@ -365,6 +348,7 @@ const round2 = v => { if (v < 100) return Math.round(v); const m = 10 ** (Math.f
 
 function metricTrophies(out, h, g, recs, today) {
   const per = periodOf(g);
+  const named = TROPHY_NAMES[`${h.name}/${g.title}`] || {}; // 指標ごとの、意味をこめた名前
   const steps = METRIC_STEPS[g.period || 'day'];
   const ps = habitPeriods(g, recs, today);
   const unit = g.metric === 'amount' ? g.unit || '' : g.metric === 'days' ? '日' : '分';
@@ -375,7 +359,7 @@ function metricTrophies(out, h, g, recs, today) {
   const metDays = ps.filter(p => p.metDay).map(p => p.metDay).sort();
   group(out, {
     key: `mc${g.id}`, hobby: h.id, icon: '🎯', title: `${g.title}：達成した${per.unit === "か月" ? "月" : per.unit}`, hint: `「${g.title}」を達成した回数`, unit: `${per.unit}`,
-    steps: steps.count.map((n, i) => [n, `${T}${MEDALS[i]}`]),
+    steps: steps.count.map((n, i) => [n, named.count?.[i] || `${T}${MEDALS[i]}`]),
     reach: n => metDays[n - 1] || null,
   });
   // 連続で達成（期間が続けて達成になった日）
@@ -386,7 +370,7 @@ function metricTrophies(out, h, g, recs, today) {
   }
   group(out, {
     key: `ms${g.id}`, hobby: h.id, icon: '🔥', title: `${g.title}：連続`, hint: `「${g.title}」を続けて達成`, unit: `${per.unit}連続`,
-    steps: steps.streak.map((n, i) => [n, `${T}${STREAK_WORDS[i]}`]),
+    steps: steps.streak.map((n, i) => [n, named.streak?.[i] || `${T}${STREAK_WORDS[i]}`]),
     reach: n => maxDay(runs, n),
   });
   // 大幅超え：1つの期間で目標の1.5倍・2倍
@@ -394,7 +378,7 @@ function metricTrophies(out, h, g, recs, today) {
   const x2 = ps.filter(p => p.x2Day).map(p => p.x2Day).sort();
   group(out, {
     key: `mx${g.id}`, hobby: h.id, icon: '🚀', title: `${g.title}：大幅超え`, hint: `${per.now}の目標を大きく超える`,
-    steps: [[15, `${T}期待以上`], [150, `${T}上振れ常連`], [20, `${T}倍ペース`], [200, `${T}倍々ゲーム`], [210, `${T}規格外`]],
+    steps: [[15, `${T}期待以上`], [150, `${T}上振れ常連`], [20, `${T}倍ペース`], [200, `${T}倍々ゲーム`], [210, `${T}規格外`]].map(([n, d], i) => [n, named.over?.[i] || d]),
     reach: n => ({ 15: x15[0], 150: x15[4], 20: x2[0], 200: x2[2], 210: x2[9] }[n] || null),
   });
   // 名前の「need」を読みやすく
@@ -407,9 +391,15 @@ function metricTrophies(out, h, g, recs, today) {
     if (v) daily.set(r.day, g.metric === 'days' ? 1 : (daily.get(r.day) || 0) + v);
   }
   const pts = [...daily].map(([day, v]) => ({ day, v }));
-  const named = g.metric === 'amount' ? NAMED_TOTALS[g.unit] : null;
   const base = Number(g.target) || 0;
-  const totalSteps = named || steps.total.map((n, i) => [round2(base * n), `${T}${TOTAL_WORDS[i] || `累計${fmtV(round2(base * n))}`}`]);
+  const isMin = !g.metric || g.metric === 'minutes';
+  const sumAll = pts.reduce((a, p) => a + p.v, 0);
+  const totalSteps = g.metric === 'amount' && /語/.test(g.unit || '') ? wordSteps(sumAll) // 単語は100語ごとにずっと
+    : (g.metric === 'amount' && NAMED_TOTALS[g.unit])
+    || steps.total.map((n, i) => {
+      const v = isMin ? Math.max(1, round2(base * n / 60)) * 60 : round2(base * n); // 時間は「◯時間」のキリのいい数に
+      return [v, named.total?.[i] || `${T}${TOTAL_WORDS[i] || `累計${fmtV(v)}`}`];
+    });
   group(out, {
     key: `mt${g.id}`, hobby: h.id, icon: '⛰', title: `${g.title}：累計`, hint: `「${g.title}」の合計`,
     steps: totalSteps, reach: n => cumDay(pts, n),
@@ -424,10 +414,7 @@ function totalTrophies(out, h, g, recs) {
   const u = g.unit || '';
   let steps;
   if (/語/.test(u)) {
-    const total = pts.reduce((s, p) => s + p.v, 0);
-    const names = { 100: '最初の100語', 500: '単語帳の主', 1000: '千語の壁', 2000: '二千語の森', 3000: '三千語の海', 5000: '語彙の鬼', 7500: 'ことばの山脈', 10000: '歩く辞書' };
-    steps = [];
-    for (let n = 100; n <= Math.max(1000, Math.floor(total / 100) * 100 + 100); n += 100) steps.push([n, names[n] || `${n}語`]);
+    steps = wordSteps(pts.reduce((s, p) => s + p.v, 0));
   } else if (NAMED_TOTALS[u]) {
     steps = NAMED_TOTALS[u];
   } else {
@@ -439,3 +426,67 @@ function totalTrophies(out, h, g, recs) {
     steps, reach: n => cumDay(pts, n),
   });
 }
+
+// 単語：100語ごとにずっと（今の数の次の100まで出す）。キリのいいところは名前つき
+const WORD_NAMES = { 100: '最初の100語', 300: 'ひと月ぶんの語彙', 500: '単語帳の主', 1000: '千語の壁', 1800: '半年で1800語', 2000: '二千語の森', 3000: '三千語の海',
+  3600: '一年で3600語', 5000: '語彙の鬼', 7200: '倍速の一年', 7500: 'ことばの山脈', 10000: '歩く辞書' };
+function wordSteps(total) {
+  const steps = [];
+  for (let n = 100; n <= Math.max(1000, Math.floor(total / 100) * 100 + 100); n += 100) steps.push([n, WORD_NAMES[n] || `${n}語`]);
+  return steps;
+}
+
+// ===== 指標ごとの名前（「趣味の名前/指標の名前」）=====
+// count：達成した回数、streak：連続、over：[1.5倍を1回, 1.5倍を5回, 2倍を1回, 2倍を3回, 2倍を10回]、total：累計（単位が 歩・rep・冊・話・語 のときは単位の節目を使う）
+// 刻みは METRIC_STEPS（日：達成1・7・30・60・100・180、連続3・7・14・30・60・100・180、累計 目標×7・30・90・180・360日ぶん／月：達成1・3・6・12、連続2・3・6・12）
+const TROPHY_NAMES = {
+  'ボディメイク/総rep数': {
+    count: ['最初のひと月', '筋肉は裏切らない', '半年の鍛錬', '一年分の汗'],
+    streak: ['継続は筋なり', '三か月の鉄人', '半年不敗', '一年無敗の肉体'],
+    over: ['パンプアップ', 'オーバーワーク常習犯', '限界突破', 'リミッター解除', '人間やめました'],
+  },
+  'ボディメイク/ストレッチ': {
+    count: ['最初のひと伸び', '体がほぐれてきた', '柔軟の月', 'しなやかな体', '百日の柔', '開脚への道'],
+    streak: ['伸ばしきった三日', '一週間ゆるまず', '二週間のしなやかさ', 'ひと月の柔軟', '軟体動物', '百日開脚', 'ゴム人間'],
+    over: ['念入り', 'ストレッチ沼', 'ヨガマスター', '伸びしろしかない', '仙人の柔らかさ'],
+    total: ['伸ばし始め', '柔軟体操部', 'しなやかの達人', '90時間の柔', '柔よく剛を制す'],
+  },
+  'ボディメイク/ウォーキング': {
+    count: ['30万歩の月', '季節を歩く', '半年歩き通す', '一年歩き通す'],
+    streak: ['歩くのが当たり前', '健脚の三か月', '歩く人', '伊能忠敬の弟子'],
+    over: ['寄り道上手', '歩きすぎ注意', '韋駄天の月', '歩く伝説', '地球を歩く人'],
+  },
+  '英語学習/テキスト学習': {
+    count: ['教科書を開いた日', '一週間の予習', 'ひと月の授業', '優等生', '百日の勉強', '半年の学び舎'],
+    streak: ['三日坊主卒業（英語）', '皆勤賞（1週目）', '学級委員', 'ひと月皆勤', '生徒会長', '百日皆勤賞', '卒業生代表'],
+    over: ['予習もばっちり', '自習室の主', '2レッスン一気', '一夜漬け常習', '教科書を食べる人'],
+    total: ['ABCの先へ', '文法の扉', '90レッスンの蓄積', '英語脳の芽生え', '英語で考える人'],
+  },
+  '英語学習/hapa英会話': {
+    count: ['Hello, hapa', '一週間の英会話', '耳慣らしの月', 'ネイティブの気配', '百話の会話力', '英語で雑談できる気がする'],
+    streak: ['毎日のリスニング', 'Keep going', 'Two weeks streak', 'ひと月ノンストップ', '英語が日常', 'Hundred days', 'Half year fluent'],
+    over: ['おかわり', '止まらない', '二本立て', '一気見', 'ビンジリスナー'],
+  },
+  '英語学習/英単語': {
+    count: ['300語の月', '語彙が増える季節', '半年の単語帳', '一年の語彙'],
+    streak: ['単語帳が手放せない', '単語の習慣', '語彙の貯金', '一年の語彙力'],
+    over: ['詰め込み上手', '暗記マシーン', '倍速暗記', '記憶の怪物', '歩く辞書予備軍'],
+  },
+  'ペン字練習/毎日30分': {
+    count: ['筆おろし', '一週間の手習い', 'ひと月の手習い', '美文字の芽', '百日の筆', '達筆への道'],
+    streak: ['墨が乾かない', '一週間の写経', '二週間の運筆', 'ひと月の精進', '筆まめ', '百日写経', '書の道'],
+    over: ['もう一枚', '没頭', '時を忘れて', '書道部', '書に生きる'],
+    total: ['筆ならし', '15時間の線', 'ナナメ丸が書けた', '美文字検定', '師範代'],
+  },
+  '読書/日30分': {
+    count: ['しおりを挟む', '一週間の読書', '本のある暮らし', '読書は日課', '百日の頁', '半年の書斎'],
+    streak: ['続きが気になる', '一週間の夜ふかし読書', 'めくる手が止まらない', 'ひと月の物語', '活字中毒', '百夜の読書', '本の虫の王'],
+    over: ['あと1章だけ', '積読が減っていく', '読み耽る', '時を忘れる読書', '一晩で読破'],
+    total: ['最初の一冊ぶん', '文庫5冊ぶん', '本棚一段', '90時間の旅', '図書館の住人'],
+  },
+  '読書/月2冊': {
+    count: ['2冊読了の月', '季節の読書', '半年で12冊', '年24冊'],
+    streak: ['次の本が待ち遠しい', '読書の三か月', '半年の本棚', '一年の読書家'],
+    over: ['積読崩し', '月3冊の常連', '一気読み', '乱読家', '本に溺れる'],
+  },
+};
