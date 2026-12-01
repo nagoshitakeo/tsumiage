@@ -1309,6 +1309,9 @@ function setKind(kind) {
   $('#due-field').hidden = kind === 'habit' || kind === 'quit';
   // 段階は「減らす・やめる」の下にだけ作るので、種類と大目標は選ばせない
   $('#goal-kinds').hidden = kind === 'stage';
+  $('#kind-label').hidden = kind === 'stage';
+  $('#title-label').textContent = kind === 'stage' ? '段階の名前' : '目標';
+  goalForm.elements.title.placeholder = kind === 'stage' ? '例：12月、助走期間' : '例：単語 2000個、毎日30分';
   goalForm.parent_id.closest('.field').hidden = kind === 'stage';
   updateHabitUnit();
 }

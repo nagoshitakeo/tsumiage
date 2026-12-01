@@ -113,9 +113,9 @@
     <h2 id="goal-title-h">目標</h2>
     <div class="dlg-scroll">
       <label class="field">大目標 <select name="parent_id"></select></label>
-      <label class="field">目標 <input type="text" name="title" maxlength="40" required placeholder="例：単語 2000個、毎日30分" autocomplete="off"></label>
+      <label class="field"><span id="title-label">目標</span> <input type="text" name="title" maxlength="40" required placeholder="例：単語 2000個、毎日30分" autocomplete="off"></label>
       <div class="field">
-        <span>種類</span>
+        <span id="kind-label">種類</span>
         <div class="seg wide" id="goal-kinds">
           <button type="button" data-kind="habit">↻ 習慣</button>
           <button type="button" data-kind="total">▲ 積み上げ</button>
