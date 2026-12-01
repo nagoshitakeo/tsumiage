@@ -323,13 +323,21 @@ function renderHome() {
     h('div', { class: 'not-yet' }, notYet.length
       ? [h('span', { class: 'hint' }, '今日まだ：'), notYet.map(hb => h('button', { type: 'button', class: 'small', style: `--c:${hb.color}`, title: `${hb.name}を記録する`, onclick: () => openRecord({ hobby_id: hb.id }) }, `${hb.icon} ${hb.name}`))]
       : h('span', { class: 'check-mark' }, '✓ 今日は全部の趣味を記録しました')),
-    total
+    // 減らす・やめるは毎日ボタンを押すので上に残す
+    quits.length
       ? h('div', { class: 'today-list' },
         quits.map(({ hb, g, t }) => h('div', { class: `habit-row${t.met ? ' met' : ''}`, style: `--c:${hb.color}`, onclick: () => { location.hash = `#/hobby/${hb.id}`; } },
           h('span', { class: 'icon' }, hb.icon),
           h('span', { class: 'name' }, hb.name, h('small', null, t.stage ? `「${t.stage.title}」${fmtNum(t.limit)}${g.unit || ''}まで` : `${fmtNum(t.limit)}${g.unit || ''}まで`)),
           h('span', { class: 'right' }, t.met ? h('span', { class: 'check-mark' }, '✓') : null),
-          quitButtons(g, hb, t))),
+          quitButtons(g, hb, t))))
+      : null));
+
+  // 習慣の進み具合の一覧は、あまり見ないので一番下に（下で append）
+  const habitSection = h('section', null,
+    h('div', { class: 'section-h' }, h('h2', null, '習慣の進み具合'), habits.length ? h('span', { class: 'hint' }, `${habits.filter(x => x.s.met).length}/${habits.length} 達成`) : null),
+    habits.length
+      ? h('div', { class: 'today-list' },
         habits.map(({ hb, g, s }) => h('div', {
           class: `habit-row${s.met ? ' met' : ''}`, style: `--c:${hb.color}`,
           onclick: () => openRecord({ hobby_id: hb.id }),
@@ -341,7 +349,7 @@ function renderHome() {
           h('span', null, `${fmtNum(s.value)}/${fmtNum(s.target)}${s.unitLabel}`),
           s.streak ? h('span', { class: 'pill fire' }, `🔥${s.streak}`) : null),
         pbar(Math.min(1, s.value / s.target), hb.color))))
-      : h('p', { class: 'hint' }, '習慣の目標（毎日30分など）を作ると、ここに今日の進み具合が出ます')));
+      : h('p', { class: 'hint' }, '習慣の目標（毎日30分など）を作ると、ここに今日の進み具合が出ます'));
 
   // 趣味ごとのカード
   page.append(h('section', null,
@@ -363,6 +371,7 @@ function renderHome() {
         h('span', { class: 'd' }, shortDay(f.day)), h('span', { class: 'k' }, f.icon),
         h('span', null, `${f.hb.icon} ${f.text}`))))));
   }
+  page.append(habitSection);
   return page;
 }
 
