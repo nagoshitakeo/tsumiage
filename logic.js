@@ -158,12 +158,14 @@ const periodStep = goal => (goal.period === 'week' ? 7 : 1);
 
 export const STREAK_BADGES = [3, 7, 14, 30, 60, 100, 200, 365];
 
-// 時間で数える習慣の、その記録での分数。
-// 目標ごとの欄（amounts[目標id]）に入れていればその値。同じ趣味の時間の習慣のどれにも入れていない記録は「やった時間」で数える
+// 時間で数える習慣の、その記録での分数。目標ごとの欄（amounts[目標id]）に入れていればその値。
+// 欄が空のとき「やった時間」で数えるのは、その趣味の時間の習慣が1つだけのときだけ
+// （ストレッチ朝・夜のように複数あると、ウォーキングの45分まで両方に数えてしまうため）
 export function habitMinutes(goal, r) {
   const a = r.amounts || {};
   if (a[goal.id] != null) return Number(a[goal.id]) || 0;
-  if ((goal._minuteIds || []).some(id => a[id] != null)) return 0;
+  const ids = goal._minuteIds || [goal.id];
+  if (ids.length > 1 || ids.some(id => a[id] != null)) return 0;
   return r.minutes || 0;
 }
 export const isMinuteHabit = g => g?.kind === 'habit' && (g.metric || 'minutes') === 'minutes';

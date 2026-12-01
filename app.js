@@ -788,17 +788,27 @@ function renderStamps(container, initial, onChange) {
   return () => value;
 }
 
+// 同じ趣味・同じ日の記録（1日1件にまとめる。昔の記録で複数あるときは最後のもの）
+const sameDayRecord = (hobbyId, day) => recsOf(hobbyId).filter(r => r.day === day).sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')).pop() || null;
+
 function openRecord({ record = null, hobby_id = null } = {}) {
   const hobbies = activeHobbies();
   if (!hobbies.length) { openHobbies(); return; }
+  let hobbyId = record?.hobby_id || hobby_id || (state.route.name === 'hobby' ? state.route.id : ls.get('ts.lastHobby', hobbies[0].id));
+  if (!hobbyById(hobbyId)) hobbyId = hobbies[0].id;
+  fillRecord(record, hobbyId, record?.day || todayStr());
+  openDialog(recordDlg);
+}
+
+// ＋記録で開いたとき（auto）は、選んだ趣味・日付にもう記録があればそれを開いて書き足す形にする
+function fillRecord(record, hobbyId, day, auto = !record) {
+  if (auto && !record) record = sameDayRecord(hobbyId, day);
   rec = {
-    record,
-    hobbyId: record?.hobby_id || hobby_id || (state.route.name === 'hobby' ? state.route.id : ls.get('ts.lastHobby', hobbies[0].id)),
+    record, auto, hobbyId,
     photoBlob: null, photoPath: record?.photo || null, removedPhoto: null,
   };
-  if (!hobbyById(rec.hobbyId)) rec.hobbyId = hobbies[0].id;
-  $('#record-title').textContent = record ? '記録を直す' : '記録する';
-  recordForm.day.value = record?.day || todayStr();
+  $('#record-title').textContent = record ? (auto ? `${dayLabel(day)}の記録に書き足す` : '記録を直す') : '記録する';
+  recordForm.day.value = day;
   recordForm.minutes.value = record?.minutes ?? '';
   recordForm.note.value = record?.note || '';
   $('#record-msg').textContent = '';
@@ -815,7 +825,6 @@ function openRecord({ record = null, hobby_id = null } = {}) {
   for (const it of record?.items || []) addItemRow(it);
   renderItemSuggestions();
   showPhotoPreview();
-  openDialog(recordDlg);
 }
 
 function renderRecordHobbies() {
@@ -823,6 +832,7 @@ function renderRecordHobbies() {
   $('#record-hobbies').replaceChildren(...list.map(hb => h('button', {
     type: 'button', class: hb.id === rec.hobbyId ? 'on' : null, style: `--c:${hb.color}`,
     onclick: () => {
+      if (rec.auto) { fillRecord(null, hb.id, recordForm.day.value || todayStr()); return; }
       rec.hobbyId = hb.id;
       renderRecordHobbies();
       renderRecordGoals();
@@ -975,7 +985,10 @@ function showPhotoPreview() {
 }
 
 recordForm.minutes.addEventListener('input', () => { recordForm.minutes.dataset.manual = recordForm.minutes.value === '' ? '' : '1'; });
-recordForm.day.addEventListener('change', () => renderRecordGoals()); // 描き直したあと内訳の合計も入れ直す（renderRecordGoals の中で）
+recordForm.day.addEventListener('change', () => {
+  if (rec.auto && recordForm.day.value) { fillRecord(null, rec.hobbyId, recordForm.day.value); return; }
+  renderRecordGoals();
+}); // 描き直したあと内訳の合計も入れ直す（renderRecordGoals の中で）
 
 $('#photo-input').addEventListener('change', async ev => {
   const file = ev.target.files[0];
