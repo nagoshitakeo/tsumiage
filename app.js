@@ -3,7 +3,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import {
   addDays, diffDays, todayStr, dayLabel, shortDay, weekStartOf, monthStartOf, monthEndOf, parseDay, fmtDay,
   fmtMinutes, fmtNum, fmtYen, MOODS, moodEmoji, GOAL_KINDS, quitDay, habitStats, goalProgress, reachStats, isReached, isBetter,
-  hobbyBadges, nextBadge, badgeCatalog, summarize, insights, fmtRate, linkSumGoals, heatLevels, heatMetrics, metricValue, itemNames, isMinuteHabit,
+  hobbyBadges, nextBadge, badgeCatalog, summarize, insights, fmtRate, linkSumGoals, heatLevels, heatMetrics, metricValue, itemNames, isMinuteHabit, periodOf, PERIODS,
 } from './logic.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -137,12 +137,12 @@ function goalInfo(g, recs, today) {
   const pills = [];
   const unit = g.unit || '';
   if (g.kind === 'habit') {
-    const per = g.period === 'week' ? '今週' : '今日';
+    const per = periodOf(g).now;
     nums.push(per, ' ', h('b', null, `${fmtNum(p.value)}/${fmtNum(p.target)}${p.unitLabel}`));
     if (p.met) pills.push(h('span', { class: 'pill ok' }, '✓ 達成'));
-    if (p.streak) pills.push(h('span', { class: 'pill fire' }, `🔥 ${p.streak}${g.period === 'week' ? '週' : '日'}連続`));
-    if (p.best > 1) pills.push(h('span', { class: 'pill' }, `最長 ${p.best}${g.period === 'week' ? '週' : '日'}`));
-    if (g.period !== 'week' && p.weekDays) pills.push(h('span', { class: 'pill' }, `今週 ${p.weekMet}/${p.weekDays}日`));
+    if (p.streak) pills.push(h('span', { class: 'pill fire' }, `🔥 ${p.streak}${periodOf(g).unit}連続`));
+    if (p.best > 1) pills.push(h('span', { class: 'pill' }, `最長 ${p.best}${periodOf(g).unit}`));
+    if (p.weekDays) pills.push(h('span', { class: 'pill' }, `今週 ${p.weekMet}/${p.weekDays}日`));
   } else if (g.kind === 'total') {
     nums.push(h('b', null, `${fmtNum(p.value)} / ${fmtNum(p.target)}${unit}`), ` (${Math.round(p.pct * 100)}%)`);
     if (g.status === 'active' && g.due_date) {
@@ -947,8 +947,8 @@ function renderRecordGoals() {
     } else if (g.kind === 'habit') {
       const s = habitStats(g, recs, day);
       hint = isMinuteHabit(g)
-        ? `やった分数を入力・${g.period === 'week' ? 'この週' : 'この日'} ${fmtNum(s.value)}/${fmtNum(s.target)}分（上の「やった時間」に合計が自動で入ります）`
-        : `やった分を入力・${g.period === 'week' ? 'この週' : 'この日'} ${fmtNum(s.value)}/${fmtNum(s.target)}${g.unit || ''}`;
+        ? `やった分数を入力・${periodOf(g).this} ${fmtNum(s.value)}/${fmtNum(s.target)}分（上の「やった時間」に合計が自動で入ります）`
+        : `やった分を入力・${periodOf(g).this} ${fmtNum(s.value)}/${fmtNum(s.target)}${g.unit || ''}`;
     } else if (g.kind === 'total' && g.input_mode !== 'total') {
       const p = goalProgress(g, recs, todayStr());
       hint = `やった分を入力・いま ${fmtNum(p.value)}/${fmtNum(p.target)}${g.unit || ''}`;
@@ -1094,7 +1094,7 @@ async function afterRecord(r, before) {
   }
   for (const g of habitGoalsOf(r.hobby_id)) {
     const s = habitStats(g, recs, r.day);
-    if (s.met && !before.habits.get(g.id)) msgs.push(`✓「${g.title}」${g.period === 'week' ? '今週' : '今日'}のぶん達成${s.streak > 1 ? `（🔥${s.streak}${g.period === 'week' ? '週' : '日'}連続）` : ''}`);
+    if (s.met && !before.habits.get(g.id)) msgs.push(`✓「${g.title}」${periodOf(g).now}のぶん達成${s.streak > 1 ? `（🔥${s.streak}${periodOf(g).unit}連続）` : ''}`);
   }
   for (const g of goalsOf(r.hobby_id).filter(g => g.kind === 'quit' && g.status === 'active')) {
     if (r.amounts?.[g.id] == null) continue;
@@ -1255,7 +1255,7 @@ function describeChanges(a, b) {
     if (k === 'due_date' || k === 'start_date' || k === 'passive_from') return shortDay(v);
     if (k === 'unit_price') return `${fmtNum(Number(v))}円`;
     if (k === 'target' || k === 'start_value') return `${fmtNum(Number(v))}${unitOf(g)}`;
-    if (k === 'period') return v === 'week' ? '毎週' : '毎日';
+    if (k === 'period') return (PERIODS[v] || PERIODS.day).label;
     if (k === 'metric') return v === 'days' ? '日数' : '時間';
     if (k === 'direction') return v === 'down' ? '下げる' : '上げる';
     if (k === 'input_mode') return v === 'total' ? '今の合計' : '足していく';

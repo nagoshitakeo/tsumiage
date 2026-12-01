@@ -25,7 +25,7 @@ create table if not exists public.hobby_goals (
   parent_id   uuid references public.hobby_goals on delete set null,
   title       text not null check (char_length(title) between 1 and 40),
   kind        text not null,                                 -- habit 習慣／total 積み上げ／reach 到達／check チェック／quit 減らす・やめる／stage その段階
-  period      text check (period in ('day', 'week')),        -- 習慣：毎日／毎週
+  period      text,                                            -- 習慣：毎日／毎週／毎月（制約は下で）
   metric      text,                                          -- 習慣：minutes 時間／days 日数／amount 量（歩・回など。単位は unit）
   target      numeric,                                       -- 目標値
   unit        text check (char_length(unit) <= 10),          -- 単位（個・冊・kg など）
@@ -43,6 +43,10 @@ create table if not exists public.hobby_goals (
 -- 習慣の数え方に「量」を追加（毎日5000歩など）。既存のテーブルにも効くよう、決まりを作り直す
 alter table public.hobby_goals drop constraint if exists hobby_goals_metric_check;
 alter table public.hobby_goals add constraint hobby_goals_metric_check check (metric in ('minutes', 'days', 'amount'));
+
+-- 習慣の頻度に「毎月」を追加
+alter table public.hobby_goals drop constraint if exists hobby_goals_period_check;
+alter table public.hobby_goals add constraint hobby_goals_period_check check (period in ('day', 'week', 'month'));
 
 -- 目標の種類に「減らす・やめる」とその「段階」を追加（禁煙など）
 --   quit ：target = 以前の1日の量（基準）、unit_price = 1単位の値段、passive_from = この日以降は記録なしでも0とみなす

@@ -152,11 +152,26 @@ export function quitStats(goal, stages, recs, today) {
   };
 }
 
-// 習慣の1期間の区切り（日単位なら日付、週単位なら週の月曜）
-const periodKey = (goal, day) => (goal.period === 'week' ? weekStartOf(day) : day);
-const periodStep = goal => (goal.period === 'week' ? 7 : 1);
+// 習慣の頻度ごとの言い方（今日／今週／今月、連続の単位）
+export const PERIODS = {
+  day: { label: '毎日', now: '今日', this: 'この日', unit: '日' },
+  week: { label: '毎週', now: '今週', this: 'この週', unit: '週' },
+  month: { label: '毎月', now: '今月', this: 'この月', unit: 'か月' },
+};
+export const periodOf = goal => PERIODS[goal.period] || PERIODS.day;
+// 習慣の1期間の区切り（日単位なら日付、週単位なら週の月曜、月単位なら1日）
+const periodKey = (goal, day) => (goal.period === 'week' ? weekStartOf(day) : goal.period === 'month' ? monthStartOf(day) : day);
+// 期間の区切りを n 個ずらす
+const shiftPeriod = (goal, k, n) => {
+  if (goal.period === 'month') { const d = parseDay(k); return fmtDay(new Date(d.getFullYear(), d.getMonth() + n, 1)); }
+  return addDays(k, n * (goal.period === 'week' ? 7 : 1));
+};
+// 期間の最終日（連続バッジを取った日にする）
+const periodEnd = (goal, k) => (goal.period === 'week' ? addDays(k, 6) : goal.period === 'month' ? monthEndOf(k) : k);
 
 export const STREAK_BADGES = [3, 7, 14, 30, 60, 100, 200, 365];
+export const MONTH_STREAK_BADGES = [3, 6, 12, 24, 36, 60];
+export const streakBadgesOf = goal => (goal.period === 'month' ? MONTH_STREAK_BADGES : STREAK_BADGES);
 
 // 時間で数える習慣の、その記録での分数。目標ごとの欄（amounts[目標id]）に入れていればその値。
 // 欄が空のとき「やった時間」で数えるのは、その趣味の時間の習慣が1つだけのときだけ
@@ -189,31 +204,31 @@ export function habitStats(goal, recs, today) {
     return goal.metric === 'days' ? e.days.size : goal.metric === 'amount' ? e.amount : e.minutes;
   };
   const met = k => val(k) >= goal.target;
-  const step = periodStep(goal);
   const first = periodKey(goal, goal.start_date);
   const cur = periodKey(goal, today);
 
   // 今の連続：今期間がまだ未達でも、前の期間まで続いていれば途切れていない扱い
   let streak = 0;
-  let k = met(cur) ? cur : addDays(cur, -step);
-  while (k >= first && met(k)) { streak++; k = addDays(k, -step); }
+  let k = met(cur) ? cur : shiftPeriod(goal, cur, -1);
+  while (k >= first && met(k)) { streak++; k = shiftPeriod(goal, k, -1); }
 
   // 最長記録と、連続バッジの到達日
   let best = 0, run = 0;
   const streakBadges = [];
-  for (let p = first; p <= cur; p = addDays(p, step)) {
+  const steps = streakBadgesOf(goal);
+  for (let p = first; p <= cur; p = shiftPeriod(goal, p, 1)) {
     if (met(p)) {
       run++;
       if (run > best) {
         best = run;
-        if (STREAK_BADGES.includes(run)) streakBadges.push({ n: run, day: goal.period === 'week' ? addDays(p, 6) : p });
+        if (steps.includes(run)) streakBadges.push({ n: run, day: periodEnd(goal, p) });
       }
     } else if (p !== cur) run = 0;
   }
 
   // 毎日の習慣なら「今週 何日/何日」
   let weekMet = 0, weekDays = 0;
-  if (goal.period !== 'week') {
+  if (!goal.period || goal.period === 'day') {
     for (let d = weekStartOf(today); d <= today; d = addDays(d, 1)) {
       if (d < goal.start_date) continue;
       weekDays++;
@@ -366,7 +381,7 @@ export function hobbyBadges(recs, goals, today) {
     }
   }
   for (const g of habitGoals) {
-    const unit = g.period === 'week' ? '週' : '日';
+    const unit = periodOf(g).unit;
     for (const b of habitStats(g, recs, today).streakBadges) {
       out.push({ key: `s${g.id}-${b.n}`, icon: '🔥', label: `${b.n}${unit}連続（${g.title}）`, day: b.day });
     }
@@ -402,8 +417,8 @@ export function badgeCatalog(recs, goals, today) {
   if (!minutes && goals.some(g => g.kind === 'quit')) groups.shift();
   for (const g of habitGoals) {
     const s = habitStats(g, recs, today);
-    const unit = g.period === 'week' ? '週' : '日';
-    groups.push(group(`連続（${g.title}）`, '🔥', STREAK_BADGES.map(n => ({
+    const unit = periodOf(g).unit;
+    groups.push(group(`連続（${g.title}）`, '🔥', streakBadgesOf(g).map(n => ({
       key: `s${g.id}-${n}`, label: `${n}${unit}`,
       rest: `いま${s.streak}${unit}・あと${n - s.streak}${unit}`, ratio: s.streak / n,
     }))));
@@ -475,7 +490,7 @@ export function insights(hobbies, goals, records, today) {
       }
       if (g.kind === 'habit') {
         const s = habitStats(g, recs, today);
-        if (g.period !== 'week' && !s.met && s.streak >= 3) {
+        if ((!g.period || g.period === 'day') && !s.met && s.streak >= 3) {
           add('warn', hb, g, 'streak', `「${g.title}」今日まだです（🔥${s.streak}日連続中・あと${fmtNum(s.target - s.value)}${s.unitLabel}）`, 'record');
         }
         if (g.period === 'week' && !s.met) {
@@ -483,6 +498,12 @@ export function insights(hobbies, goals, records, today) {
           const need = s.target - s.value;
           const tight = g.metric === 'days' ? need >= left : left <= 2;
           if (tight) add('warn', hb, g, 'week', `「${g.title}」今週あと${left}日で${fmtNum(need)}${s.unitLabel}${g.metric === 'days' ? '必要' : '足りていません'}${s.streak ? `（🔥${s.streak}週連続中）` : ''}`, 'record');
+        }
+        if (g.period === 'month' && !s.met) {
+          const left = diffDays(today, monthEndOf(today)) + 1; // 今日を含む今月の残り日数
+          const need = s.target - s.value;
+          const tight = g.metric === 'days' ? need >= left : left <= 7;
+          if (tight) add('warn', hb, g, 'month', `「${g.title}」今月あと${left}日で${fmtNum(need)}${s.unitLabel}${g.metric === 'days' ? '必要' : '足りていません'}${s.streak ? `（🔥${s.streak}か月連続中）` : ''}`, 'record');
         }
       }
     }
