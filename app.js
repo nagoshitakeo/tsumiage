@@ -5,6 +5,7 @@ import {
   fmtMinutes, fmtNum, fmtYen, MOODS, moodEmoji, GOAL_KINDS, quitDay, habitStats, goalProgress, reachStats, isReached, isBetter,
   hobbyBadges, nextBadge, badgeCatalog, summarize, insights, fmtRate, linkSumGoals, heatLevels, heatMetrics, metricValue, itemNames, isMinuteHabit, periodOf, PERIODS,
 } from './logic.js';
+import { trophies, earnedTrophies, ALL_HOBBY } from './trophies.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -107,6 +108,7 @@ function route() {
   const next = a === 'hobby' && hobbyById(b) ? { name: 'hobby', id: b }
     : a === 'summary' ? { name: 'summary' }
     : a === 'timeline' ? { name: 'timeline' }
+    : a === 'trophies' ? { name: 'trophies' }
     : { name: 'home' };
   const changed = JSON.stringify(next) !== JSON.stringify(state.route);
   state.route = next;
@@ -118,11 +120,12 @@ function render(toTop = false) {
   linkSumGoals(state.goals); // 目標の追加・変更のたびに、大目標の量を数える小目標の印を付け直す
   const view = $('#view');
   const scroll = view.scrollTop;
-  const tab = state.route.name === 'hobby' ? 'home' : state.route.name;
+  const tab = state.route.name === 'hobby' || state.route.name === 'trophies' ? 'home' : state.route.name;
   $$('[data-tab]').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
   const page = state.route.name === 'hobby' ? renderHobby(state.route.id)
     : state.route.name === 'summary' ? renderSummary()
     : state.route.name === 'timeline' ? renderTimeline()
+    : state.route.name === 'trophies' ? renderTrophies()
     : renderHome();
   view.replaceChildren(page);
   view.scrollTop = toTop ? 0 : scroll;
@@ -363,7 +366,12 @@ function renderHome() {
       .map(e => ({ day: e.day, hb: hobbyById(e.hobby_id), icon: e.kind === 'best' ? '🏅' : '🎉', text: e.title })),
     ...hobbies.flatMap(hb => hobbyBadges(recsOf(hb.id), goalsOf(hb.id), today)
       .filter(b => b.day >= since).map(b => ({ day: b.day, hb, icon: b.icon, text: b.label }))),
+    ...earnedTrophies(allTrophies()).filter(t => t.day >= since).map(t => ({ day: t.day, hb: trophyHobby(t.group), icon: t.group.icon, text: `隠しトロフィー「${t.name}」` })),
   ].filter(x => x.hb).sort((a, b) => b.day.localeCompare(a.day)).slice(0, 8);
+  const tg = allTrophies();
+  const tAll = tg.flatMap(g => g.items);
+  page.append(h('a', { href: '#/trophies', class: 'card trophy-link' },
+    h('span', { class: 'k' }, '🏆'), h('b', null, '隠しトロフィー'), h('span', null, `${tAll.filter(t => t.day).length}/${tAll.length}`), h('span', { class: 'hint' }, '一覧 ›')));
   if (feed.length) {
     page.append(h('section', null,
       h('div', { class: 'section-h' }, h('h2', null, '最近のプチ達成'), h('a', { href: '#/timeline', class: 'hint' }, '年表を見る ›')),
@@ -480,6 +488,15 @@ function renderHobby(id) {
         h('b', null, b.label),
         h('small', null, b.day ? shortDay(b.day) : b.rest),
         b.ratio != null ? pbar(Math.min(1, b.ratio), hb.color) : null))))))));
+
+  // この趣味の隠しトロフィー
+  const myTrophies = allTrophies().filter(g => g.hobby === id);
+  if (myTrophies.length) {
+    const ts = myTrophies.flatMap(g => g.items);
+    page.append(h('section', null,
+      h('div', { class: 'section-h' }, h('h2', null, '隠しトロフィー'), h('span', { class: 'hint' }, `${ts.filter(t => t.day).length}/${ts.length} 獲得`), h('a', { href: '#/trophies', class: 'hint' }, '全体も見る ›')),
+      trophyGroups(myTrophies)));
+  }
 
   // 記録
   const sorted = [...recs].sort((a, b) => b.day.localeCompare(a.day) || (b.created_at || '').localeCompare(a.created_at || ''));
@@ -604,6 +621,8 @@ function timelineItems(hobbyId) {
     })),
     ...hobbies.flatMap(hb => hobbyBadges(recsOf(hb.id), goalsOf(hb.id), today)
       .map(b => ({ day: b.day, at: '', hb, icon: b.icon, title: `バッジ「${b.label}」`, big: true }))),
+    ...earnedTrophies(allTrophies()).filter(t => !hobbyId || t.group.hobby === hobbyId)
+      .map(t => ({ day: t.day, at: '', hb: trophyHobby(t.group), icon: t.group.icon, title: `隠しトロフィー「${t.name}」`, big: true })),
   ];
   return items.filter(x => x.hb).sort((a, b) => b.day.localeCompare(a.day) || b.at.localeCompare(a.at));
 }
@@ -1072,12 +1091,47 @@ $('#record-del').addEventListener('click', async () => {
   }
 });
 
+// ---------- 隠しトロフィー ----------
+const allTrophies = () => trophies({ hobbies: state.hobbies, goals: state.goals, records: state.records, today: todayStr() });
+const trophyHobby = g => (g.hobby ? hobbyById(g.hobby) : ALL_HOBBY);
+
+// グループごとに、取ったものは名前と日付、まだのものは「？？？」とヒント
+function trophyGroups(groups) {
+  return h('div', { class: 'card badge-catalog trophies' }, groups.map(g => {
+    const got = g.items.filter(t => t.day);
+    const hb = trophyHobby(g);
+    return h('div', { class: 'badge-group', style: `--c:${hb.color}` },
+      h('div', { class: 'badge-group-h' }, `${g.icon} ${got.length ? g.title : '？？？'}`, h('span', { class: 'hint' }, `${got.length}/${g.items.length}`), got.length ? null : h('span', { class: 'hint' }, `ヒント：${g.hint}`)),
+      h('div', { class: 'badges' }, g.items.map(t => h('span', { class: `badge-chip${t.day ? ' got' : ' locked'}`, title: t.day ? `${dayLabel(t.day)} に獲得（${t.need}）` : `ヒント：${g.hint}` },
+        h('b', null, t.day ? `🏆 ${t.name}` : '？？？'),
+        h('small', null, t.day ? shortDay(t.day) : got.length ? t.need : '')))));
+  }));
+}
+
+function renderTrophies() {
+  const page = h('div', { class: 'page' });
+  const groups = allTrophies();
+  const all = groups.flatMap(g => g.items);
+  page.append(h('div', { class: 'section-h' }, h('h2', null, '🏆 隠しトロフィー'), h('span', { class: 'hint' }, `${all.filter(t => t.day).length}/${all.length} 獲得。取るまで名前はひみつ`)));
+  const owners = [ALL_HOBBY, ...activeHobbies()];
+  for (const o of owners) {
+    const gs = groups.filter(g => g.hobby === o.id);
+    if (!gs.length) continue;
+    const ts = gs.flatMap(g => g.items);
+    page.append(h('section', null,
+      h('div', { class: 'section-h' }, h('h2', null, `${o.icon} ${o.name}`), h('span', { class: 'hint' }, `${ts.filter(t => t.day).length}/${ts.length}`)),
+      trophyGroups(gs)));
+  }
+  return page;
+}
+
 // ---------- 達成の判定とお祝い ----------
 // 記録の前の状態（バッジ・その日の習慣の達成）を覚えておく
 function snapshot(hobbyId, day) {
   const recs = recsOf(hobbyId);
   return {
     badges: new Set(hobbyBadges(recs, goalsOf(hobbyId), todayStr()).map(b => b.key)),
+    trophies: new Set(earnedTrophies(allTrophies()).map(t => t.key)),
     habits: new Map(habitGoalsOf(hobbyId).map(g => [g.id, habitStats(g, recs, day).met])),
   };
 }
@@ -1113,6 +1167,9 @@ async function afterRecord(r, before) {
   }
   for (const b of hobbyBadges(recs, goalsOf(r.hobby_id), todayStr())) {
     if (!before.badges.has(b.key)) msgs.push(`${b.icon} バッジ「${b.label}」`);
+  }
+  for (const t of earnedTrophies(allTrophies())) {
+    if (!before.trophies.has(t.key)) msgs.push(`🏆 隠しトロフィー「${t.name}」`);
   }
   if (msgs.length) celebrate(msgs, hobbyById(r.hobby_id)?.color);
 }

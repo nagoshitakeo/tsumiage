@@ -387,3 +387,9 @@ dialog.tall .dlg-body { height: 100%; grid-template-rows: auto 1fr auto auto; }
 .photo-dlg { width: min(900px, calc(100% - 24px)); }
 .photo-dlg img { width: 100%; max-height: 70dvh; object-fit: contain; border-radius: 8px; background: var(--surface); }
 .empty { color: var(--muted); text-align: center; padding: 24px 0; }
+
+/* 隠しトロフィー */
+.trophy-link { display: flex; gap: 10px; align-items: center; text-decoration: none; color: inherit; border-left: 4px solid #d4a017; }
+.trophy-link .k { font-size: 20px; }
+.trophy-link .hint { margin-left: auto; }
+.trophies .badge-chip.got { background: color-mix(in srgb, #d4a017 18%, var(--bg)); border-color: color-mix(in srgb, #d4a017 60%, var(--line-strong)); }
