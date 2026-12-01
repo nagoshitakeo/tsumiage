@@ -160,14 +160,14 @@ export const PERIODS = {
 };
 export const periodOf = goal => PERIODS[goal.period] || PERIODS.day;
 // 習慣の1期間の区切り（日単位なら日付、週単位なら週の月曜、月単位なら1日）
-const periodKey = (goal, day) => (goal.period === 'week' ? weekStartOf(day) : goal.period === 'month' ? monthStartOf(day) : day);
+export const periodKey = (goal, day) => (goal.period === 'week' ? weekStartOf(day) : goal.period === 'month' ? monthStartOf(day) : day);
 // 期間の区切りを n 個ずらす
-const shiftPeriod = (goal, k, n) => {
+export const shiftPeriod = (goal, k, n) => {
   if (goal.period === 'month') { const d = parseDay(k); return fmtDay(new Date(d.getFullYear(), d.getMonth() + n, 1)); }
   return addDays(k, n * (goal.period === 'week' ? 7 : 1));
 };
 // 期間の最終日（連続バッジを取った日にする）
-const periodEnd = (goal, k) => (goal.period === 'week' ? addDays(k, 6) : goal.period === 'month' ? monthEndOf(k) : k);
+export const periodEnd = (goal, k) => (goal.period === 'week' ? addDays(k, 6) : goal.period === 'month' ? monthEndOf(k) : k);
 
 export const STREAK_BADGES = [3, 7, 14, 30, 60, 100, 200, 365];
 export const MONTH_STREAK_BADGES = [3, 6, 12, 24, 36, 60];
@@ -184,6 +184,41 @@ export function habitMinutes(goal, r) {
   return r.minutes || 0;
 }
 export const isMinuteHabit = g => g?.kind === 'habit' && (g.metric || 'minutes') === 'minutes';
+
+// 習慣（指標）のその期間の目標。段階（この期間はこの目標）があればそれを使う
+// 期間の初日か最終日が段階の中にあれば、その段階（週の途中から始まる段階でも、その週から効く）
+export function habitTargetAt(goal, k) {
+  const stages = goal._stages || [];
+  const st = stages.length ? stageOn(stages, k) || stageOn(stages, periodEnd(goal, k)) : null;
+  return st ? Number(st.target) : Number(goal.target);
+}
+export const habitStageAt = (goal, k) => {
+  const stages = goal._stages || [];
+  return stages.length ? stageOn(stages, k) || stageOn(stages, periodEnd(goal, k)) : null;
+};
+
+// 記録の1件が、その習慣の量としていくつになるか（時間・日数・量）
+const habitRecValue = (goal, r) => (goal.metric === 'amount' ? Number(r.amounts?.[goal.id]) || 0 : goal.metric === 'days' ? 0 : habitMinutes(goal, r));
+
+// 習慣の期間ごとの記録：値・目標・達成したか、目標・1.5倍・2倍に届いた日（トロフィー用）
+export function habitPeriods(goal, recs, today) {
+  const map = new Map();
+  const first = periodKey(goal, goal.start_date);
+  const cur = periodKey(goal, today);
+  for (let k = first; k <= cur; k = shiftPeriod(goal, k, 1)) map.set(k, { k, value: 0, target: habitTargetAt(goal, k), days: new Set(), metDay: null, x15Day: null, x2Day: null });
+  const sorted = recs.filter(r => r.day >= goal.start_date && r.day <= today).sort((a, b) => a.day.localeCompare(b.day));
+  for (const r of sorted) {
+    const p = map.get(periodKey(goal, r.day));
+    if (!p) continue;
+    if (goal.metric === 'days') { p.days.add(r.day); p.value = p.days.size; } else p.value += habitRecValue(goal, r);
+    if (p.target > 0) {
+      if (!p.metDay && p.value >= p.target) p.metDay = r.day;
+      if (!p.x15Day && p.value >= p.target * 1.5) p.x15Day = r.day;
+      if (!p.x2Day && p.value >= p.target * 2) p.x2Day = r.day;
+    }
+  }
+  return [...map.values()].map(p => ({ ...p, met: !!p.metDay }));
+}
 
 // 習慣の状況：今期間の値、連続数、最長、今週の達成日数、連続バッジの到達日
 export function habitStats(goal, recs, today) {
@@ -203,7 +238,7 @@ export function habitStats(goal, recs, today) {
     if (!e) return 0;
     return goal.metric === 'days' ? e.days.size : goal.metric === 'amount' ? e.amount : e.minutes;
   };
-  const met = k => val(k) >= goal.target;
+  const met = k => val(k) >= habitTargetAt(goal, k);
   const first = periodKey(goal, goal.start_date);
   const cur = periodKey(goal, today);
 
@@ -235,7 +270,7 @@ export function habitStats(goal, recs, today) {
       if (met(d)) weekMet++;
     }
   }
-  return { value: val(cur), target: goal.target, met: met(cur), streak, best, weekMet, weekDays, streakBadges, unitLabel: goal.metric === 'days' ? '日' : goal.metric === 'amount' ? goal.unit || '' : '分' };
+  return { value: val(cur), target: habitTargetAt(goal, cur), stage: habitStageAt(goal, cur), met: met(cur), streak, best, weekMet, weekDays, streakBadges, unitLabel: goal.metric === 'days' ? '日' : goal.metric === 'amount' ? goal.unit || '' : '分' };
 }
 
 // 記録のうち、その目標の量・測定値が入っているもの（日付順）
@@ -280,9 +315,10 @@ export function linkSumGoals(goals) {
     g._measureFrom = g.kind === 'reach' && p?.kind === 'reach' && sameUnit(g, p) && (g.direction || 'up') === (p.direction || 'up') ? p.id : null;
     // 減らす・やめる：段階（小目標）を開始日順に、段階からは親を引けるように
     g._quit = g.kind === 'stage' && p?.kind === 'quit' ? p : null;
+    g._habit = g.kind === 'stage' && p?.kind === 'habit' ? p : null; // 習慣（指標）の段階：この期間はこの目標
     // 同じ趣味の「時間で数える習慣」（ストレッチ朝・夜のように複数あるとき、記録で分けて入れられる）
     if (isMinuteHabit(g)) g._minuteIds = goals.filter(o => o.hobby_id === g.hobby_id && isMinuteHabit(o)).map(o => o.id);
-    if (g.kind === 'quit') g._stages = goals.filter(s => s.parent_id === g.id && s.kind === 'stage').sort((a, b) => a.start_date.localeCompare(b.start_date));
+    if (g.kind === 'quit' || g.kind === 'habit') g._stages = goals.filter(s => s.parent_id === g.id && s.kind === 'stage').sort((a, b) => a.start_date.localeCompare(b.start_date));
   }
   return goals;
 }
@@ -301,13 +337,29 @@ export function reachStats(goal, recs) {
 export function goalProgress(goal, recs, today) {
   if (goal.kind === 'habit') {
     const s = habitStats(goal, recs, today);
-    return { ...s, pct: Math.min(1, s.value / (goal.target || 1)) };
+    return { ...s, pct: Math.min(1, s.value / (s.target || 1)) };
   }
   if (goal.kind === 'check') return { pct: goal.status === 'done' ? 1 : 0, reached: goal.status === 'done' };
   if (goal.kind === 'quit') {
     const s = quitStats(goal, goal._stages || [], recs, today);
     const cur = s.stageResults.find(r => r.state === 'current');
     return { ...s, pct: cur && cur.days ? cur.met / cur.days : s.today.met ? 1 : 0 };
+  }
+  if (goal.kind === 'stage' && goal._habit) {
+    // 習慣の段階：この段階の期間のうち、目標を達成した期間の数
+    const hgoal = goal._habit;
+    const end = goal.due_date || '9999-12-31';
+    const ps = habitPeriods(hgoal, recs, today).filter(p => periodEnd(hgoal, p.k) >= goal.start_date && p.k <= end);
+    let total = null;
+    if (goal.due_date) { total = 0; for (let k = periodKey(hgoal, goal.start_date); k <= goal.due_date; k = shiftPeriod(hgoal, k, 1)) total++; }
+    const finished = !!goal.due_date && goal.due_date < today;
+    const met = ps.filter(p => p.met).length;
+    const cleared = finished && ps.length > 0 && met === ps.length;
+    return {
+      days: ps.length, met, missing: 0, total, cleared, unit: periodOf(hgoal).unit,
+      state: goal.start_date > today ? 'future' : finished ? (cleared ? 'cleared' : 'ended') : 'current',
+      pct: total ? met / total : ps.length ? met / ps.length : 0,
+    };
   }
   if (goal.kind === 'stage') {
     const q = goal._quit;

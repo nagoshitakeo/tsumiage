@@ -1,11 +1,9 @@
 // 隠しトロフィー：自分で狙っていないところで、ある日ふっと取れる「おまけの達成」
 // 取るまでは名前を伏せて「？？？」とヒントだけ見せる。段階のあるものは、まとめて1つのグループにする
-import { addDays, diffDays, goalPoints, habitMinutes, quitDay, fmtNum } from './logic.js';
+import { addDays, diffDays, goalPoints, habitMinutes, quitDay, fmtNum, fmtMinutes, habitPeriods, periodOf } from './logic.js';
 
 // 全体のトロフィーをまとめる仮の「趣味」（表示用）
 export const ALL_HOBBY = { id: null, name: '全体', icon: '🏆', color: '#d4a017' };
-
-const STEP_M = 0.7; // 1歩の長さ（m）
 
 // [{day, v}] を日付順に足していき、n に届いた日
 function cumDay(points, n) {
@@ -166,6 +164,10 @@ export function trophies({ hobbies, goals, records, today }) {
     const tops = gs.filter(g => !g.parent_id);
     const items = recs.flatMap(r => (r.items || []).map(it => ({ ...it, day: r.day })));
 
+    // 指標（習慣・積み上げ）から自動で作るトロフィー
+    for (const g of tops.filter(g => g.kind === 'habit' && g.status !== 'dropped')) metricTrophies(out, h, g, recs, today);
+    for (const g of tops.filter(g => g.kind === 'total' && g.input_mode !== 'total' && g.status !== 'dropped')) totalTrophies(out, h, g, recs);
+
     // ビフォーアフター：最初の写真から◯日たって、また写真つきの記録
     const photoDays = uniq(recs.filter(r => r.photo).map(r => r.day)).sort();
     if (photoDays.length) {
@@ -186,14 +188,6 @@ export function trophies({ hobbies, goals, records, today }) {
         if (v) daySteps.set(r.day, (daySteps.get(r.day) || 0) + v);
       }
       const pts = [...daySteps].map(([day, v]) => ({ day, v }));
-      const km = n => Math.round(n / 1000 / STEP_M);
-      group(out, {
-        key: `walk${h.id}`, hobby: h.id, icon: '🗾', title: '歩いた道のり', hint: '歩いた合計', unit: '歩',
-        steps: [[60000, `フルマラソン（${km(60000)}km）`], [143000, `ウルトラマラソン（${km(143000)}km）`], [285000, `東京→静岡（${km(285000)}km）`],
-          [500000, `東京→名古屋（${km(500000)}km）`], [715000, `東京→大阪（${km(715000)}km）`], [1000000, '百万歩'],
-          [1570000, `東京→福岡（${km(1570000)}km）`], [2000000, `東京→鹿児島（${km(2000000)}km）`]],
-        reach: n => cumDay(pts, n),
-      });
       group(out, {
         key: `walkday${h.id}`, hobby: h.id, icon: '👟', title: '1万歩の日', hint: '1日でたくさん歩く', unit: '日',
         steps: [[1, '1万歩の日'], [7, '1万歩の一週間'], [30, '健脚'], [60, '韋駄天'], [100, '百日一万歩']],
@@ -206,14 +200,6 @@ export function trophies({ hobbies, goals, records, today }) {
       });
     }
 
-    // 回数の積み上げ（単位 rep・回 の大目標）
-    for (const g of tops.filter(g => g.kind === 'total' && g.input_mode !== 'total' && /^(rep|回)$/.test(g.unit || ''))) {
-      group(out, {
-        key: `rep${g.id}`, hobby: h.id, icon: '🏋️', title: `${g.title}の積み上げ`, hint: '回数の合計', unit: g.unit,
-        steps: [[100, '百回の汗'], [500, '五百の腕'], [1000, '千本ノック'], [3000, '三千世界'], [5000, '鉄の意志'], [10000, '一万回の鍛錬'], [20000, '二万回の鍛錬'], [30000, '三万の頂']],
-        reach: n => cumDay(sumBy(recs, r => r.amounts?.[g.id]), n),
-      });
-    }
     // 膝つきから卒業
     if (items.some(it => /膝/.test(it.name) && /プッシュアップ|腕立て/.test(it.name))) {
       group(out, {
@@ -276,18 +262,6 @@ export function trophies({ hobbies, goals, records, today }) {
       });
     }
 
-    // 単語：100語ごとにずっと
-    for (const g of tops.filter(g => g.kind === 'total' && /語/.test(g.unit || ''))) {
-      const pts = sumBy(recs, r => r.amounts?.[g.id]);
-      const total = pts.reduce((s, p) => s + p.v, 0);
-      const names = { 100: '最初の100語', 500: '単語帳の主', 1000: '千語の壁', 2000: '二千語の森', 3000: '三千語の海', 5000: '語彙の鬼', 10000: '歩く辞書' };
-      const steps = [];
-      for (let n = 100; n <= Math.max(2000, Math.floor(total / 100) * 100 + 100); n += 100) steps.push([n, names[n] || `${n}語`]);
-      group(out, {
-        key: `words${g.id}`, hobby: h.id, icon: '🔤', title: '語彙', hint: '覚えた単語の合計（100ごと）', unit: g.unit,
-        steps, reach: n => cumDay(pts, n),
-      });
-    }
     // 中学やり直し（全34レッスン）
     const redo = items.filter(it => /中学やり直し/.test(it.name));
     if (redo.length) {
@@ -297,22 +271,9 @@ export function trophies({ hobbies, goals, records, today }) {
         reach: n => cumDay(redo.map(it => ({ day: it.day, v: Number(it.value) || 0 })), n),
       });
     }
-    // 話数（単位「話」の習慣：hapa 英会話）
-    for (const g of gs.filter(g => g.kind === 'habit' && g.unit === '話')) {
-      group(out, {
-        key: `ep${g.id}`, hobby: h.id, icon: '🎧', title: `${g.title}の話数`, hint: '聞いた話の合計', unit: '話',
-        steps: [[10, '常連リスナー'], [30, 'ヘビーリスナー'], [50, '耳が慣れてきた'], [100, '百話の耳'], [150, '英語耳']],
-        reach: n => cumDay(sumBy(recs, r => r.amounts?.[g.id]), n),
-      });
-    }
     // 冊数（単位「冊」の習慣：月2冊）
     for (const g of gs.filter(g => g.kind === 'habit' && g.unit === '冊')) {
       const pts = sumBy(recs, r => r.amounts?.[g.id]);
-      group(out, {
-        key: `book${g.id}`, hobby: h.id, icon: '📖', title: '読んだ本', hint: '読み終えた冊数', unit: '冊',
-        steps: [[1, '1冊読了'], [3, '三冊の山'], [5, '本の虫'], [10, '十冊の棚'], [15, '読書家'], [20, '小さな図書館']],
-        reach: n => cumDay(pts, n),
-      });
       // その月のそこまでの冊数（月が変わったら0から）
       const monthRun = [];
       let month = '', sum = 0;
@@ -377,3 +338,104 @@ export function trophies({ hobbies, goals, records, today }) {
 // 取ったトロフィーを平らに（日付順）
 export const earnedTrophies = groups => groups.flatMap(gr => gr.items.filter(t => t.day).map(t => ({ ...t, group: gr })))
   .sort((a, b) => a.day.localeCompare(b.day));
+
+// ===== 指標から自動で作るトロフィー =====
+// 期間の種類ごとの刻み（理想のペースで3か月〜半年、2倍ペースなら1年ぶんまで）
+const METRIC_STEPS = {
+  day: { count: [1, 7, 30, 60, 100, 180], streak: [3, 7, 14, 30, 60, 100, 180], total: [7, 30, 90, 180, 360] },
+  week: { count: [1, 4, 13, 26], streak: [2, 4, 8, 13, 26], total: [4, 13, 26, 52] },
+  month: { count: [1, 3, 6, 12], streak: [2, 3, 6, 12], total: [1, 3, 6, 12] },
+};
+const MEDALS = ['はじめての達成', 'ブロンズ', 'シルバー', 'ゴールド', 'プラチナ', 'ダイヤモンド'];
+const STREAK_WORDS = ['火がついた', '習慣の芽', '根を張る', 'もはや日常', '鉄人', '不動', '伝説'];
+const TOTAL_WORDS = ['積み上げ開始', 'ひと山越え', '大台', '金字塔', '天井知らず'];
+
+// 単位ごとの、名前つきの節目（[数, 名前]）。この単位の指標の累計はこれを使う
+const NAMED_TOTALS = {
+  '歩': [[60000, 'フルマラソン（42km）'], [143000, 'ウルトラマラソン（100km）'], [285000, '東京→静岡（200km）'], [500000, '東京→名古屋（350km）'],
+    [715000, '東京→大阪（500km）'], [1000000, '百万歩'], [1570000, '東京→福岡（1100km）'], [2000000, '東京→鹿児島（1400km）'], [3000000, '三百万歩'], [3600000, '日本縦断（2500km）']],
+  'rep': [[100, '百回の汗'], [500, '五百の腕'], [1000, '千本ノック'], [3000, '三千世界'], [5000, '鉄の意志'], [10000, '一万回の鍛錬'], [20000, '二万回の鍛錬'], [30000, '三万の頂'], [36000, '鋼の肉体']],
+  '冊': [[1, '1冊読了'], [3, '三冊の山'], [5, '本の虫'], [10, '十冊の棚'], [15, '読書家'], [20, '小さな図書館'], [24, '年24冊の書斎']],
+  '話': [[10, '常連リスナー'], [30, 'ヘビーリスナー'], [50, '耳が慣れてきた'], [100, '百話の耳'], [180, '英語耳'], [365, '一年分の会話']],
+};
+NAMED_TOTALS['回'] = NAMED_TOTALS.rep;
+
+// キリのいい数に丸める（上2桁）
+const round2 = v => { if (v < 100) return Math.round(v); const m = 10 ** (Math.floor(Math.log10(v)) - 1); return Math.round(v / m) * m; };
+
+function metricTrophies(out, h, g, recs, today) {
+  const per = periodOf(g);
+  const steps = METRIC_STEPS[g.period || 'day'];
+  const ps = habitPeriods(g, recs, today);
+  const unit = g.metric === 'amount' ? g.unit || '' : g.metric === 'days' ? '日' : '分';
+  const fmtV = v => (g.metric === 'minutes' || !g.metric ? fmtMinutes(v) : `${fmtNum(v)}${unit}`);
+  const T = `${g.title} `;
+
+  // 達成した期間の数
+  const metDays = ps.filter(p => p.metDay).map(p => p.metDay).sort();
+  group(out, {
+    key: `mc${g.id}`, hobby: h.id, icon: '🎯', title: `${g.title}：達成した${per.unit === "か月" ? "月" : per.unit}`, hint: `「${g.title}」を達成した回数`, unit: `${per.unit}`,
+    steps: steps.count.map((n, i) => [n, `${T}${MEDALS[i]}`]),
+    reach: n => metDays[n - 1] || null,
+  });
+  // 連続で達成（期間が続けて達成になった日）
+  const runs = [];
+  let run = 0;
+  for (const p of ps) {
+    if (p.met) { run++; runs.push({ day: p.metDay, v: run }); } else if (p.k !== ps.at(-1).k) run = 0;
+  }
+  group(out, {
+    key: `ms${g.id}`, hobby: h.id, icon: '🔥', title: `${g.title}：連続`, hint: `「${g.title}」を続けて達成`, unit: `${per.unit}連続`,
+    steps: steps.streak.map((n, i) => [n, `${T}${STREAK_WORDS[i]}`]),
+    reach: n => maxDay(runs, n),
+  });
+  // 大幅超え：1つの期間で目標の1.5倍・2倍
+  const x15 = ps.filter(p => p.x15Day).map(p => p.x15Day).sort();
+  const x2 = ps.filter(p => p.x2Day).map(p => p.x2Day).sort();
+  group(out, {
+    key: `mx${g.id}`, hobby: h.id, icon: '🚀', title: `${g.title}：大幅超え`, hint: `${per.now}の目標を大きく超える`,
+    steps: [[15, `${T}期待以上`], [150, `${T}上振れ常連`], [20, `${T}倍ペース`], [200, `${T}倍々ゲーム`], [210, `${T}規格外`]],
+    reach: n => ({ 15: x15[0], 150: x15[4], 20: x2[0], 200: x2[2], 210: x2[9] }[n] || null),
+  });
+  // 名前の「need」を読みやすく
+  out.at(-1).items.forEach(t => { t.need = { 15: `1.5倍を1回`, 150: `1.5倍を5回`, 20: `2倍を1回`, 200: `2倍を3回`, 210: `2倍を10回` }[t.n]; });
+
+  // 累計（名前つきの単位はその節目、ほかは「目標×期間の数」）
+  const daily = new Map();
+  for (const r of recs.filter(r => r.day >= g.start_date && r.day <= today)) {
+    const v = g.metric === 'amount' ? Number(r.amounts?.[g.id]) || 0 : g.metric === 'days' ? 1 : habitMinutes(g, r);
+    if (v) daily.set(r.day, g.metric === 'days' ? 1 : (daily.get(r.day) || 0) + v);
+  }
+  const pts = [...daily].map(([day, v]) => ({ day, v }));
+  const named = g.metric === 'amount' ? NAMED_TOTALS[g.unit] : null;
+  const base = Number(g.target) || 0;
+  const totalSteps = named || steps.total.map((n, i) => [round2(base * n), `${T}${TOTAL_WORDS[i] || `累計${fmtV(round2(base * n))}`}`]);
+  group(out, {
+    key: `mt${g.id}`, hobby: h.id, icon: '⛰', title: `${g.title}：累計`, hint: `「${g.title}」の合計`,
+    steps: totalSteps, reach: n => cumDay(pts, n),
+  });
+  out.at(-1).items.forEach(t => { t.need = `累計${fmtV(t.n)}`; });
+}
+
+// 期間なしの積み上げ（単語10000語など）：節目。単位が「語」なら100ごとにずっと
+function totalTrophies(out, h, g, recs) {
+  const pts = goalPoints(g, recs).map(p => ({ day: p.day, v: p.value }));
+  const target = Number(g.target) || 0;
+  const u = g.unit || '';
+  let steps;
+  if (/語/.test(u)) {
+    const total = pts.reduce((s, p) => s + p.v, 0);
+    const names = { 100: '最初の100語', 500: '単語帳の主', 1000: '千語の壁', 2000: '二千語の森', 3000: '三千語の海', 5000: '語彙の鬼', 7500: 'ことばの山脈', 10000: '歩く辞書' };
+    steps = [];
+    for (let n = 100; n <= Math.max(1000, Math.floor(total / 100) * 100 + 100); n += 100) steps.push([n, names[n] || `${n}語`]);
+  } else if (NAMED_TOTALS[u]) {
+    steps = NAMED_TOTALS[u];
+  } else {
+    const words = [[0.1, 'スタート'], [0.25, '4分の1'], [0.5, '折り返し'], [0.75, 'あと一息'], [1, '達成'], [1.5, 'その先へ'], [2, '倍達成']];
+    steps = words.map(([r, w]) => [round2(target * r), `${g.title} ${w}`]);
+  }
+  group(out, {
+    key: `tt${g.id}`, hobby: h.id, icon: '🧱', title: `${g.title}：積み上げ`, hint: `「${g.title}」の合計`, unit: u,
+    steps, reach: n => cumDay(pts, n),
+  });
+}

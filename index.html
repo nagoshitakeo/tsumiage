@@ -135,6 +135,7 @@
           <span id="habit-unit">分</span>
           <input type="text" name="habit_unit" maxlength="10" placeholder="単位（歩・回…）" class="unit" hidden>
         </div>
+        <p class="hint">期間ごとに目標を変えたいとき（12月は750、1〜3月は1500…）は、保存したあと「＋段階」で足します。</p>
       </div>
       <div class="kind-fields" data-for="total">
         <div class="row">
@@ -173,8 +174,8 @@
       </div>
       <div class="kind-fields" data-for="stage">
         <div class="row">
-          <span>この期間は1日</span><input type="number" name="stage_limit" min="0" step="any" class="num" inputmode="decimal">
-          <span id="stage-unit">本</span><span>まで</span>
+          <span id="stage-pre">この期間は1日</span><input type="number" name="stage_limit" min="0" step="any" class="num" inputmode="decimal">
+          <span id="stage-unit">本</span><span id="stage-post">まで</span>
         </div>
         <p class="hint">期限を空にすると「開始日以降ずっと」になります（最後の段階など）。</p>
       </div>
