@@ -6,7 +6,9 @@ export const fmtDay = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.
 export const parseDay = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 export const addDays = (s, n) => { const d = parseDay(s); d.setDate(d.getDate() + n); return fmtDay(d); };
 export const diffDays = (a, b) => Math.round((parseDay(b) - parseDay(a)) / 86400000); // b - a
-export const todayStr = () => fmtDay(new Date());
+// 1日の区切りは朝5時（0〜5時に記録したものは前の日の分）
+export const DAY_START_HOUR = 5;
+export const todayStr = () => fmtDay(new Date(Date.now() - DAY_START_HOUR * 3600 * 1000));
 export const WD = ['日', '月', '火', '水', '木', '金', '土'];
 export const dayLabel = s => { const d = parseDay(s); return `${d.getMonth() + 1}/${d.getDate()}(${WD[d.getDay()]})`; };
 // 今年なら「5/20」、ほかの年なら「2029/5/20」（予測日や期限が来年以降でも取り違えないように）
