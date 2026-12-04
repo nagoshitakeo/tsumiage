@@ -482,7 +482,7 @@ function renderHobby(id) {
   page.append(h('section', null,
     h('div', { class: 'section-h' }, h('h2', null, '目標'), h('span', { class: 'hint' }, 'タップで編集。変更は年表に残ります')),
     tops.length ? h('div', { class: 'goal-tree' }, tops.map(g => {
-      const kids = active.filter(k => k.parent_id === g.id);
+      const kids = active.filter(k => k.parent_id === g.id).sort(byPeriod);
       const folded = isFolded(g.id);
       return h('div', { class: 'goal-tree' }, goalCard(g, recs, today, hb, true),
         kids.length && !folded ? h('div', { class: 'children' }, kids.map(k => goalCard(k, recs, today, hb, false))) : null);
@@ -559,6 +559,9 @@ async function quickQuit(g, hb, limit) {
     toast('保存できませんでした：' + e.message);
   }
 }
+
+// 子の目標（段階・小目標）は開始日→終了日の順
+const byPeriod = (a, b) => (a.start_date || '').localeCompare(b.start_date || '') || (a.due_date || '9999').localeCompare(b.due_date || '9999');
 
 function goalCard(g, recs, today, hb, big) {
   const { p, nums, pills } = goalInfo(g, recs, today);

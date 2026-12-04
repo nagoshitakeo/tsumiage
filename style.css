@@ -279,7 +279,7 @@ details.closed-goals .goal-tree { margin-top: 8px; }
 .rec .h { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .rec .h b { font-size: 14px; }
 .rec .amts { display: flex; flex-wrap: wrap; gap: 4px; }
-.rec .h, .rec .amts, .rec .note { grid-column: 1; }
+.rec .h, .rec .amts, .rec .items, .rec .note { grid-column: 1; }
 .rec .thumb { grid-row: 1 / span 3; grid-column: 2; }
 .thumb { width: 64px; height: 64px; border-radius: 8px; object-fit: cover; background: var(--heat0); cursor: zoom-in; }
 
@@ -368,7 +368,7 @@ dialog.tall .dlg-body { height: 100%; grid-template-rows: auto 1fr auto auto; }
 .item-row .x { background: none; border-color: transparent; color: var(--muted); padding: 4px 6px; }
 #item-quick button { border-radius: 999px; }
 .items { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
-.rec .pill { white-space: normal; } /* 長い内訳・目標名でも折り返して横にはみ出さない */
+.rec .pill { white-space: normal; border-radius: 10px; } /* 長い内訳・目標名でも折り返して横にはみ出さない */
 .rec { grid-template-columns: minmax(0, 1fr) auto !important; }
 .items .pill { background: color-mix(in srgb, var(--c, var(--accent)) 10%, var(--bg)); }
 .photo-pick { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
